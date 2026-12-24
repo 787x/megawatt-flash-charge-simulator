@@ -229,30 +229,24 @@ function ConnectorBay({ connector, state, config, onVehicle, onToggleEnabled }: 
 }
 
 function ParameterRow({ label, value, min, max, step = 1, unit, onChange, showSlider = true }: { label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (value: number) => void; showSlider?: boolean }) {
-  const [draft, setDraft] = useState(String(value));
-  const [invalid, setInvalid] = useState(false);
-
-  useEffect(() => {
-    setDraft(String(value));
-    setInvalid(false);
-  }, [value]);
+  const [draftState, setDraftState] = useState<{ baseValue: number; text: string; invalid: boolean } | null>(null);
+  const draft = draftState && draftState.baseValue === value ? draftState.text : String(value);
+  const invalid = draftState && draftState.baseValue === value ? draftState.invalid : false;
 
   const updateFromText = (raw: string) => {
-    setDraft(raw);
     const next = Number(raw);
     const isValid = raw.trim() !== "" && Number.isFinite(next) && next >= min && next <= max;
-    setInvalid(!isValid);
+    setDraftState({ baseValue: isValid ? next : value, text: raw, invalid: !isValid });
     if (isValid) onChange(next);
   };
 
   const restoreValue = () => {
-    if (!invalid) return;
-    setDraft(String(value));
-    setInvalid(false);
+    setDraftState(null);
   };
 
   const updateFromSlider = (raw: number) => {
     const snapped = Math.round(raw / step) * step;
+    setDraftState(null);
     onChange(Math.max(min, Math.min(max, snapped)));
   };
 
@@ -275,8 +269,7 @@ function ParameterRow({ label, value, min, max, step = 1, unit, onChange, showSl
             onKeyDown={(event) => {
               if (event.key === "Enter") event.currentTarget.blur();
               if (event.key === "Escape") {
-                setDraft(String(value));
-                setInvalid(false);
+                setDraftState(null);
                 event.currentTarget.blur();
               }
             }}
@@ -442,11 +435,7 @@ export function Dashboard() {
     localStorage.setItem("flash-sim-config", JSON.stringify(config));
   }, [config]);
 
-  useEffect(() => {
-    if (!config.vehicleModels.some((m) => m.id === selectedVehicleModelId)) {
-      setSelectedVehicleModelId(resolveVehicleModelId(config.vehicleModels));
-    }
-  }, [config.vehicleModels, selectedVehicleModelId]);
+  const isQueueExpanded = queueExpanded && state.queue.length > queuePreviewLimit;
 
   useEffect(() => {
     if (!running) return;
@@ -459,10 +448,6 @@ export function Dashboard() {
     const timer = window.setTimeout(() => setToast(""), 2600);
     return () => window.clearTimeout(timer);
   }, [toast]);
-
-  useEffect(() => {
-    if (state.queue.length <= queuePreviewLimit) setQueueExpanded(false);
-  }, [queuePreviewLimit, state.queue.length]);
 
   useEffect(() => {
     const list = queueListRef.current;
@@ -478,7 +463,7 @@ export function Dashboard() {
   }, []);
 
   useEffect(() => {
-    if (queueExpanded) return;
+    if (isQueueExpanded) return;
     const panel = stationPanelRef.current;
     if (!panel) return;
     const updateStationHeight = () => {
@@ -491,7 +476,7 @@ export function Dashboard() {
     const observer = new ResizeObserver(updateStationHeight);
     Array.from(panel.children).forEach((child) => observer.observe(child));
     return () => observer.disconnect();
-  }, [queueExpanded]);
+  }, [isQueueExpanded]);
 
   useEffect(() => {
     const topbar = topbarRef.current;
@@ -615,7 +600,7 @@ export function Dashboard() {
   const faults = connectors.filter(item => !item.enabled);
   const hasConnectorFault = faults.length > 0;
   const stationNoticeActive = hasConnectorFault || activeLimit || state.gridControl.mode !== "normal" || (!multi && connectorB.enabled && !connectorB.currentVehicleId && connectorB.turnoverRemainingSec <= 0 && standardWaiting > 0 && flashWaiting === 0) || (!multi && aConnectorVehicle?.chargingClass === "flash_capable" && standardWaiting > 0);
-  const visibleQueueIds = queueExpanded ? state.queue : state.queue.slice(0, queuePreviewLimit);
+  const visibleQueueIds = isQueueExpanded ? state.queue : state.queue.slice(0, queuePreviewLimit);
   const hiddenQueueCount = Math.max(0, state.queue.length - queuePreviewLimit);
   const sourceNote = config.universalPolicyCapKw ? `A 枪启用 ${config.universalPolicyCapKw}kW 案例策略上限` : "A/B 单枪铭牌上限均为 1500kW";
 
@@ -900,7 +885,7 @@ export function Dashboard() {
 
       <div className="model-disclaimer">本项目为非官方仿真工具。部分预设参数根据公开资料整理或拟合，仅用于技术演示，不代表厂商实际控制策略或设备性能承诺。</div>
 
-      <main className={`dashboard-grid ${queueExpanded ? "queue-expanded" : "queue-collapsed"}`} style={{ "--station-row-height": stationCollapsedHeight ? `${stationCollapsedHeight}px` : undefined } as CSSProperties}>
+      <main className={`dashboard-grid ${isQueueExpanded ? "queue-expanded" : "queue-collapsed"}`} style={{ "--station-row-height": stationCollapsedHeight ? `${stationCollapsedHeight}px` : undefined } as CSSProperties}>
         <div className={`task-view task-view-control ${mobileView === "control" ? "active" : ""}`}>
         <aside className="config-panel panel">
           <div className="panel-title control-panel-title"><div><h2><span className="desktop-only">站点参数</span><span className="mobile-only">实验控制</span></h2></div><span className="live-pill">实时</span></div>
@@ -1084,7 +1069,7 @@ export function Dashboard() {
             )}
             <section className="queue-zone" aria-label="车辆等候队列">
               <div className="queue-label"><div><strong>等候队列</strong><span>单一全局队列 · 按现有调度策略分配</span></div><p><strong>{state.queue.length}</strong> 辆 · 闪充 {flashWaiting} · 普通 {standardWaiting}</p></div>
-              <div ref={queueListRef} className={`queue-list ${queueExpanded ? "expanded" : ""}`} id="station-queue-list">{visibleQueueIds.map((id, index) => { const vehicle = state.vehicles.find((item) => item.id === id)!; const estimate = estimateVehicleWaitTime(id, state, config); const eligibility = vehicle.chargingClass === "flash_capable" ? "闪充 · A/B" : "普通 · 仅 A"; return <button className="queue-item" key={id} title={`${vehicle.id} · ${vehicle.chargingClass === "flash_capable" ? "闪充兼容，可用 A / B" : "普通直流，仅可用 A"} · 预计等待 ${formatDuration(estimate.expectedWaitSec)}`} onClick={() => setSelectedVehicle(vehicle)}><span>{String(index + 1).padStart(2, "0")}</span><div><strong>{vehicle.id}</strong><small>{eligibility}</small></div><em>约 {formatDuration(estimate.expectedWaitSec)}</em></button>; })}{state.queue.length === 0 && <span className="empty-queue">当前没有等待车辆</span>}{hiddenQueueCount > 0 && <button className="queue-more" aria-expanded={queueExpanded} aria-controls="station-queue-list" onClick={() => setQueueExpanded((value) => !value)}>{queueExpanded ? <><strong>收起队列</strong><small>保留前 {queuePreviewLimit} 辆</small></> : <><strong>另有 {hiddenQueueCount} 辆</strong><small>展开全部</small></>}</button>}</div>
+              <div ref={queueListRef} className={`queue-list ${isQueueExpanded ? "expanded" : ""}`} id="station-queue-list">{visibleQueueIds.map((id, index) => { const vehicle = state.vehicles.find((item) => item.id === id)!; const estimate = estimateVehicleWaitTime(id, state, config); const eligibility = vehicle.chargingClass === "flash_capable" ? "闪充 · A/B" : "普通 · 仅 A"; return <button className="queue-item" key={id} title={`${vehicle.id} · ${vehicle.chargingClass === "flash_capable" ? "闪充兼容，可用 A / B" : "普通直流，仅可用 A"} · 预计等待 ${formatDuration(estimate.expectedWaitSec)}`} onClick={() => setSelectedVehicle(vehicle)}><span>{String(index + 1).padStart(2, "0")}</span><div><strong>{vehicle.id}</strong><small>{eligibility}</small></div><em>约 {formatDuration(estimate.expectedWaitSec)}</em></button>; })}{state.queue.length === 0 && <span className="empty-queue">当前没有等待车辆</span>}{hiddenQueueCount > 0 && <button className="queue-more" aria-expanded={isQueueExpanded} aria-controls="station-queue-list" onClick={() => setQueueExpanded((value) => !value)}>{isQueueExpanded ? <><strong>收起队列</strong><small>保留前 {queuePreviewLimit} 辆</small></> : <><strong>另有 {hiddenQueueCount} 辆</strong><small>展开全部</small></>}</button>}</div>
               <div className={`station-diagnostic ${stationNoticeActive ? "active" : ""}`}><span>{stationNoticeActive ? "需关注" : "调度正常"}</span><p>{diagnostics}</p></div>
             </section>
           </div>
@@ -1235,7 +1220,7 @@ export function Dashboard() {
       }}>清空车辆并暂停</button></div></section></div>}
       {showNewModel && <div className="modal-backdrop" role="presentation" onMouseDown={() => setShowNewModel(false)}><section className="modal model-modal" data-dialog-id="new-model" role="dialog" aria-modal="true" aria-labelledby="new-model-title" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" aria-label="关闭新建车型" onClick={() => setShowNewModel(false)}>×</button><span>NEW VEHICLE MODEL</span><h2 id="new-model-title">新建车型</h2><div className="form-grid"><label>车型名称<input type="text" data-initial-focus maxLength={40} value={newModelDraft.name} onChange={(event) => { setNewModelDraft((v) => ({ ...v, name: event.target.value })); setNewModelError(""); }} onKeyDown={(event) => { if (event.key === "Enter") handleCreateModel(); }} placeholder="例如：干线闪充 600" /></label><label>车型类别<select value={newModelDraft.chargingClass} onChange={(event) => { const cls = event.target.value as VehicleChargingClass; setNewModelDraft((v) => ({ ...v, chargingClass: cls, capacity: cls === "flash_capable" ? DEFAULT_FLASH_CAPACITY_KWH : DEFAULT_STANDARD_CAPACITY_KWH })); }}><option value="flash_capable">闪充车型</option><option value="standard_dc">普通车型</option></select></label><label>电池容量<input type="number" inputMode="decimal" min={CAPACITY_MIN_KWH} max={CAPACITY_MAX_KWH} step={1} value={newModelDraft.capacity} onChange={(event) => setNewModelDraft((v) => ({ ...v, capacity: Number(event.target.value) }))} /><small>kWh</small></label></div>{newModelError && <p className="field-error">{newModelError}</p>}<p className="assumption">创建后可继续调整充电曲线。</p><div className="confirm-actions"><button onClick={() => setShowNewModel(false)}>取消</button><button className="primary-action" onClick={handleCreateModel}>创建车型</button></div></section></div>}
       {showRenameModel && selectedVehicleModel && <div className="modal-backdrop" role="presentation" onMouseDown={() => setShowRenameModel(false)}><section className="modal model-modal" data-dialog-id="rename-model" role="dialog" aria-modal="true" aria-labelledby="rename-model-title" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" aria-label="关闭重命名车型" onClick={() => setShowRenameModel(false)}>×</button><span>RENAME MODEL</span><h2 id="rename-model-title">重命名车型</h2><div className="form-grid"><label>车型名称<input type="text" data-initial-focus maxLength={40} value={renameDraft} onChange={(event) => { setRenameDraft(event.target.value); setRenameError(""); }} onKeyDown={(event) => { if (event.key === "Enter") handleRenameModel(); }} /></label></div>{renameError && <p className="field-error">{renameError}</p>}<div className="confirm-actions"><button onClick={() => setShowRenameModel(false)}>取消</button><button className="primary-action" onClick={handleRenameModel}>保存</button></div></section></div>}
-      {showDeleteModel && selectedVehicleModel && !isDefaultVehicleModel(selectedVehicleModel) && <div className="modal-backdrop" role="presentation" onMouseDown={() => setShowDeleteModel(false)}><section className="modal confirm-modal" data-dialog-id="delete-model" role="alertdialog" aria-modal="true" aria-labelledby="delete-model-title" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" aria-label="关闭删除车型" onClick={() => setShowDeleteModel(false)}>×</button><span>DELETE MODEL</span><h2 id="delete-model-title">删除车型</h2><p>确定删除"{selectedVehicleModel.name}"吗？</p><p className="assumption">已生成的车辆不会受到影响。删除后将无法再自动生成或手动添加该车型。</p><div className="confirm-actions"><button data-initial-focus onClick={() => setShowDeleteModel(false)}>取消</button><button className="danger-button" onClick={handleDeleteModel}>删除车型</button></div></section></div>}
+      {showDeleteModel && selectedVehicleModel && !isDefaultVehicleModel(selectedVehicleModel) && <div className="modal-backdrop" role="presentation" onMouseDown={() => setShowDeleteModel(false)}><section className="modal confirm-modal" data-dialog-id="delete-model" role="alertdialog" aria-modal="true" aria-labelledby="delete-model-title" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" aria-label="关闭删除车型" onClick={() => setShowDeleteModel(false)}>×</button><span>DELETE MODEL</span><h2 id="delete-model-title">删除车型</h2><p>确定删除“{selectedVehicleModel.name}”吗？</p><p className="assumption">已生成的车辆不会受到影响。删除后将无法再自动生成或手动添加该车型。</p><div className="confirm-actions"><button data-initial-focus onClick={() => setShowDeleteModel(false)}>取消</button><button className="danger-button" onClick={handleDeleteModel}>删除车型</button></div></section></div>}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );

@@ -109,7 +109,7 @@ export function cloneConfigV3(config: SimulationConfigV3): SimulationConfigV3 {
 
 export function getScenarioConfigV3(name: string, partial: Partial<SimulationConfig>): SimulationConfigV3 {
   const base = cloneConfigV3(getBaseConfigV3());
-  const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, vehicleModels: _vm, tariff, ...scalarOverrides } = partial as any;
+  const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, vehicleModels: _vm, tariff, ...scalarOverrides } = partial as Partial<Omit<SimulationConfig, "schemaVersion">> & { schemaVersion?: number; vehicleModels?: SimulationConfigV3["vehicleModels"] };
   return {
     ...base,
     ...scalarOverrides,
