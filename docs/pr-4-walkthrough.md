@@ -45,6 +45,6 @@
 ## 验证记录
 
 - **类型检查**：WSL 下 `npm run typecheck` 通过（0 errors）。
-- **单元测试**：编译 `tsconfig.test.json` 后运行全部 5 套测试（含新增 `tariff.test.ts` 与 `batch-runner.test.ts`），**172 / 172 通过**（耗时 352ms）。
+- **单元测试**：编译 `tsconfig.test.json` 后运行全部 5 套测试（含新增 `tariff.test.ts` 与 `batch-runner.test.ts`，覆盖分时电价净节省校验、8 小时高到达率不截断、方向性拐点判定与 CSV 转义），**174 / 174 通过**。
 - **生产构建**：WSL 下 `npm run build`（vinext / Vite 8 / RSC / Client / SSR / Web Worker）5/5 环境全部构建成功。
 - **浏览器检查**：在 `1440 × 900` 桌面端与 `390 × 844` 移动端完成分时电价、A/B 对比与 P90/弃队敏感性扫描实测，后台跑批流畅、图表与表格渲染正常。

@@ -22,15 +22,15 @@
 ## 模块改动概览
 
 ### 1. 分时电价与储能策略
-- `app/simulation/tariff.ts`（新增）：定义 `TariffTier`、`StorageStrategy`、`TouTariffConfig`，提供 24 小时默认工商业峰/平/谷模板、跨天时钟映射 `getTariffAtTime` 与严格校验 `validateTariffConfig`。
+- `app/simulation/tariff.ts`（新增）：定义 `TariffTier`、`StorageStrategy`、`TouTariffConfig`，提供 24 小时默认工商业峰/平/谷模板、跨天时钟映射 `getTariffAtTime`、按谷段电价与充电效率校正储能存量净变化的 `calculateNetStorageSavingsYuan` 及严格校验 `validateTariffConfig`。
 - `app/simulation/types.ts`、`app/simulation/config-persistence.ts`：扩展可选 `tariff` 配置及 `SimulationState` 经济性累计字段（`cumulativeGridCostYuan`、`cumulativeBaselineNoStorageCostYuan`、`cumulativeDeliveredEnergyKWh`）。
 - `app/simulation/engine.ts`：
   - 在 `updateEnergy` 中实现 `tou_arbitrage_and_shaving` 策略（谷段补能至目标上限、峰段优先放电替代高价电并保留突发削峰 SOC 缓冲、平段仅削峰）；
   - 在 `updateGridEnergyStatistics` 中每秒累加购电成本与无储能对照电费；
-  - 抽出内部 `dispatchVehiclesInPlace` / `stepOneInPlace`，导出 `stepSimulationInPlace`。
+  - 抽出内部 `dispatchVehiclesInPlace` / `stepOneInPlace`，导出 `stepSimulationInPlace`，并将自动生成车辆上限放宽至 `MAX_AUTO_VEHICLES = 5000` 以支持 8 小时高到达率离线仿真。
 
 ### 2. 离线批量引擎与 Web Worker
-- `app/simulation/batch-runner.ts`（新增）：纯 TS 实现 `percentile`、`runSingleBatch`、`aggregateMetrics`、`runAbComparison`、`runSensitivitySweep`（支持到达率、闪充占比、电网容量、储能容量、双枪桩数 5 个扫描自变量及弃队率拐点识别）与 CSV 导出。
+- `app/simulation/batch-runner.ts`（新增）：纯 TS 实现 `percentile`、`runSingleBatch`、`aggregateMetrics`、`buildAbComparisonResult`、`runAbComparison`、`findTippingPoint`（按参数方向区分「预警拐点」与「达标拐点」）、`buildSensitivitySweepResult`、`runSensitivitySweep`（支持到达率、闪充占比、电网容量、储能容量、双枪桩数 5 个扫描自变量）与带标准引号转义的 CSV 导出。
 - `app/workers/analysis.worker.ts`（新增）：独立于 `tsconfig.test.json` 的 Web Worker 入口，处理 `run_ab` / `run_sweep` 并实时回传进度。
 - `app/components/analysis-client.ts`（新增）：客户端调度封装，优先使用 Web Worker，异常时透明回退为分片异步执行。
 
