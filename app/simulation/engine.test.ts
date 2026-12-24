@@ -4,6 +4,7 @@ import {
   addAutomaticVehicle,
   addManualVehicle,
   allocatePilePower,
+  allocateStationPower,
   assertSimulationInvariants,
   createEmptyState,
   createInitialState,
@@ -1109,5 +1110,74 @@ describe("单枪手动故障注入与恢复", () => {
     const flashResumed = state.vehicles.find((v) => v.id === flashBefore.id)!;
     assert.equal(flashResumed.status, "charging");
     assert.equal(flashResumed.chargingStartedAtSec, firstChargingStartedAt);
+  });
+});
+
+describe("station allocation", () => {
+  const bids = [20, 80, 100].map((demand, i) => ({ demand, dedicated: [0, 40, 60][i], weight: [1, 1, 3][i] }));
+  it("redistributes saturated shares, respects demand and ignores pile order", () => {
+    assert.deepEqual(allocateStationPower(bids, 100, "equal_max_min"), [20, 40, 40]);
+    assert.deepEqual(allocateStationPower(bids.slice().reverse(), 100, "equal_max_min"), [40, 40, 20]);
+    assert.deepEqual(allocateStationPower(bids, 100, "proportional_to_request"), [10, 40, 50]);
+    assert.deepEqual(allocateStationPower(bids, 100, "urgency_weighted"), [20, 20, 60]);
+    assert.deepEqual(allocateStationPower(bids, 60, "dedicated_first_station"), [0, 30, 30]);
+    assert.deepEqual(allocateStationPower(bids, 130, "dedicated_first_station"), [10, 50, 70]);
+  });
+
+  const config = { ...baseConfig, pileCount: 8, autoArrivalEnabled: false, stationBusMaxPowerKw: 800,
+    historySampleSec: 1, pilePolicy: "universal_first" as const };
+  function fullStation() {
+    const state = createEmptyState(config);
+    state.vehicles = Array.from({ length: 16 }, (_, i) => makeVehicleFromConfig("EV" + i, "flash_capable", 0));
+    state.queue = state.vehicles.map(v => v.id);
+    return stepSimulation(state, config, 60);
+  }
+
+  it("serves all eight piles and samples every gun", () => {
+    const state = fullStation();
+    assertSimulationInvariants(state, config);
+    assert.equal(state.piles.length, 8);
+    assert.equal(new Set(state.piles.flatMap(p => p.connectors.map(c => c.id))).size, 16);
+    for (const pile of state.piles) assert.equal(pile.connectors[0].actualPowerKw, 100);
+    assert.equal(state.history.at(-1)?.powerA, 800);
+    const next = stepSimulation(state, { ...config, stationPowerPolicy: "dedicated_first_station" });
+    assert.equal(next.history.at(-1)?.powerB, 800);
+    assert.equal(next.history.at(-1)?.powerA, 0);
+    assert.equal(next.chargingPowerKw, 800);
+    assertSimulationInvariants(next, config);
+  });
+
+  it("raises bids for lower SOC and longer waits without starving peers", () => {
+    const state = fullStation();
+    const driver = (i: number) => state.vehicles.find(v => v.id === state.piles[i].connectors[0].currentVehicleId)!;
+    driver(0).currentSocPercent = 50;
+    driver(2).chargingStartedAtSec = 60;
+    const next = stepSimulation(state, { ...config, stationPowerPolicy: "urgency_weighted" });
+    const powers = next.piles.map(p => p.connectors[0].actualPowerKw);
+    assert.ok(powers[0] > 0 && powers[0] < powers[1] && powers[1] < powers[2]);
+    assert.ok(Math.abs(next.chargingPowerKw - 800) < 1e-6);
+  });
+
+  it("handles zero/negative budget, zero weights, multi-pile connector labels, and zero-power ETA", () => {
+    assert.deepEqual(allocateStationPower(bids, 0, "proportional_to_request"), [0, 0, 0]);
+    assert.deepEqual(allocateStationPower(bids, -50, "proportional_to_request"), [0, 0, 0]);
+    const zeroWeightBids = bids.map(b => ({ ...b, weight: 0 }));
+    assert.deepEqual(allocateStationPower(zeroWeightBids, 100, "urgency_weighted"), [20, 40, 40]);
+
+    const single = createEmptyState({ ...baseConfig, pileCount: 1 });
+    assert.equal(single.piles[0].connectors[0].displayName, "A 通用枪");
+    const multiState = createEmptyState({ ...baseConfig, pileCount: 4 });
+    assert.equal(multiState.piles[0].connectors[0].displayName, "01# A 通用枪");
+    assert.equal(multiState.piles[3].connectors[1].displayName, "04# B 闪充专用枪");
+
+    const starved = makeVehicleFromConfig("F-STARVED", "flash_capable", 0, 20);
+    starved.status = "charging";
+    starved.requestedPowerKw = 1440;
+    starved.actualPowerKw = 0;
+    const fullSpeed = makeVehicleFromConfig("F-FULL", "flash_capable", 0, 20);
+    fullSpeed.status = "charging";
+    fullSpeed.requestedPowerKw = 1440;
+    fullSpeed.actualPowerKw = 1440;
+    assert.ok(estimateRemainingChargeTime(starved) > estimateRemainingChargeTime(fullSpeed) * 4);
   });
 });

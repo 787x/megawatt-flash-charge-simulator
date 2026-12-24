@@ -104,12 +104,13 @@ export function allocatePilePower(
   };
 }
 
-function connector(role: "universal" | "flash_dedicated", config: SimulationRuntimeConfig): Connector {
+function connector(pileId: string, pilePrefix: string, role: "universal" | "flash_dedicated", config: SimulationRuntimeConfig): Connector {
   const suffix = role === "universal" ? "A" : "B";
+  const baseName = role === "universal" ? "A 通用枪" : "B 闪充专用枪";
   return {
-    id: `P1-${suffix}`,
-    pileId: "P1",
-    displayName: role === "universal" ? "A 通用枪" : "B 闪充专用枪",
+    id: `${pileId}-${suffix}`,
+    pileId,
+    displayName: pilePrefix ? `${pilePrefix} ${baseName}` : baseName,
     role,
     maxPowerKw: config.connectorMaxPowerKw,
     maxVoltageV: 1000,
@@ -138,25 +139,31 @@ export function createInitialState(config: SimulationRuntimeConfig = baseConfig)
     makeVehicle("F-002", flashModel, 35, 42),
   ];
   vehicles.forEach((vehicle) => { vehicle.maxAcceptableWaitSec = config.maxAcceptableWaitSec ?? null; });
-  const pile: ChargingPile = {
-    id: "P1",
-    name: "01# 滑轨悬吊双枪桩",
-    aggregateMaxPowerKw: config.pileAggregateMaxPowerKw,
-    enabled: true,
-    allocationPolicy: config.pilePolicy,
-    universalWeight: 1,
-    flashDedicatedWeight: 1,
-    conversionEfficiency: 0.96,
-    connectors: [connector("universal", config), connector("flash_dedicated", config)],
-    aggregateLimitedSec: 0,
-    simultaneousSec: 0,
-    curtailedEnergyKWh: 0,
-  };
+  const pileCount = config.pileCount ?? 1;
+  const piles = Array.from({ length: pileCount }, (_, index): ChargingPile => {
+    const id = `P${index + 1}`;
+    const label = `${String(index + 1).padStart(2, "0")}#`;
+    const prefix = pileCount > 1 ? label : "";
+    return {
+      id,
+      name: `${label} 滑轨悬吊双枪桩`,
+      aggregateMaxPowerKw: config.pileAggregateMaxPowerKw,
+      enabled: true,
+      allocationPolicy: config.pilePolicy,
+      universalWeight: 1,
+      flashDedicatedWeight: 1,
+      conversionEfficiency: 0.96,
+      connectors: [connector(id, prefix, "universal", config), connector(id, prefix, "flash_dedicated", config)],
+      aggregateLimitedSec: 0,
+      simultaneousSec: 0,
+      curtailedEnergyKWh: 0,
+    };
+  });
   const state: SimulationState = {
     timeSec: 0,
     vehicles,
     queue: ["F-001", "S-001"],
-    piles: [pile],
+    piles,
     storage: {
       name: "储能柜 A+B",
       capacityKWh: config.storageCapacityKWh,
@@ -271,6 +278,7 @@ export function setConnectorEnabled(
 
   target.enabled = enabled;
   if (!enabled) {
+    state.chargingPowerKw = Math.max(0, state.chargingPowerKw - target.actualPowerKw);
     target.actualPowerKw = 0;
     target.requestedPowerKw = 0;
     target.turnoverRemainingSec = 0;
@@ -463,12 +471,63 @@ function storageAvailableDischarge(state: SimulationState): number {
   return Math.min(state.storage.maxDischargePowerKw, usableThisSecond);
 }
 
+// Freeze saturated bids and redistribute their unused shares among remaining piles.
+function waterFill(caps: number[], budget: number, weights = caps.map(() => 1)): number[] {
+  const result = caps.map(() => 0);
+  let remainingBudget = Math.max(0, budget);
+  let active = caps.map((_, i) => i).filter(i => caps[i] > 0);
+  while (active.length && remainingBudget > EPSILON) {
+    const safeWeights = active.map(i => Math.max(0, weights[i] ?? 0));
+    const totalWeight = safeWeights.reduce((sum, w) => sum + w, 0);
+    const useUniform = totalWeight <= EPSILON;
+    const denom = useUniform ? active.length : totalWeight;
+    const level = remainingBudget / denom;
+    const next = active.filter((i, idx) => {
+      const w = useUniform ? 1 : safeWeights[idx];
+      result[i] = Math.min(caps[i], level * w);
+      if (result[i] < caps[i]) return true;
+      remainingBudget = Math.max(0, remainingBudget - caps[i]);
+      return false;
+    });
+    if (next.length === active.length) break;
+    active = next;
+  }
+  return result;
+}
+
+interface StationBid {
+  demand: number;
+  dedicated: number;
+  weight: number;
+}
+
+export function allocateStationPower(bids: StationBid[], available: number, policy: SimulationConfig["stationPowerPolicy"]) {
+  const budget = Math.max(0, available);
+  const caps = bids.map(bid => Math.max(0, bid.demand));
+  const total = caps.reduce((sum, value) => sum + value, 0);
+  if (total <= budget) return caps;
+  if (budget <= 0) return caps.map(() => 0);
+  if (policy === "proportional_to_request") return caps.map(cap => budget * cap / total);
+  if (policy === "dedicated_first_station") {
+    const reserved = waterFill(bids.map(bid => Math.min(Math.max(0, bid.demand), Math.max(0, bid.dedicated))), budget);
+    const remaining = Math.max(0, budget - reserved.reduce((sum, value) => sum + value, 0));
+    const extra = waterFill(caps.map((cap, i) => Math.max(0, cap - reserved[i])), remaining);
+    return reserved.map((value, i) => value + extra[i]);
+  }
+  return waterFill(caps, budget, policy === "urgency_weighted" ? bids.map(bid => bid.weight) : undefined);
+}
+
+function urgency(vehicle: Vehicle | undefined, request: number) {
+  if (!vehicle || !request) return 0;
+  const wait = (vehicle.chargingStartedAtSec ?? vehicle.arrivalTimeSec) - (vehicle.queuedAtSec ?? vehicle.arrivalTimeSec);
+  // Each active gun bids one base unit plus up to one each for low SOC and ten minutes queued.
+  return 1 + (100 - vehicle.currentSocPercent) / 100 + Math.min(1, Math.max(0, wait) / 600);
+}
+
 function allocateCharging(state: SimulationState, config: SimulationRuntimeConfig) {
   const gridLimit = getEffectiveGridLimit(state, config);
   const stationAvailable = Math.max(0, Math.min(config.stationBusMaxPowerKw, gridLimit - config.baseLoadKw + storageAvailableDischarge(state)));
-  let remaining = stationAvailable;
-  state.chargingPowerKw = 0;
-  for (const pile of state.piles) {
+  const bids = state.piles.map(pile => {
     pile.aggregateMaxPowerKw = config.pileAggregateMaxPowerKw;
     pile.allocationPolicy = config.pilePolicy;
     const a = pile.connectors.find((item) => item.role === "universal")!;
@@ -478,15 +537,29 @@ function allocateCharging(state: SimulationState, config: SimulationRuntimeConfi
     a.policyPowerCapKw = config.universalPolicyCapKw;
     const vehicleA = state.vehicles.find((item) => item.id === a.currentVehicleId && item.status === "charging");
     const vehicleB = state.vehicles.find((item) => item.id === b.currentVehicleId && item.status === "charging");
-    const request = (vehicle: Vehicle | undefined, target: Connector) => (vehicle && target.enabled) ? Math.min(vehicleRequestedPower(vehicle), target.maxPowerKw, target.policyPowerCapKw ?? Number.POSITIVE_INFINITY) : 0;
+    const request = (vehicle: Vehicle | undefined, target: Connector) => (vehicle && pile.enabled && target.enabled) ? Math.min(vehicleRequestedPower(vehicle), target.maxPowerKw, target.policyPowerCapKw ?? Number.POSITIVE_INFINITY) : 0;
     const requestedA = request(vehicleA, a);
     const requestedB = request(vehicleB, b);
     a.requestedPowerKw = requestedA;
     b.requestedPowerKw = requestedB;
     if (vehicleA) vehicleA.requestedPowerKw = requestedA;
     if (vehicleB) vehicleB.requestedPowerKw = requestedB;
-    const pileAvailable = Math.min(pile.aggregateMaxPowerKw, remaining);
-    const allocated = allocatePilePower(requestedA, requestedB, pileAvailable, pile.allocationPolicy, [pile.universalWeight, pile.flashDedicatedWeight]);
+    return {
+      pile, a, b, vehicleA, vehicleB, requestedA, requestedB,
+      demand: Math.min(pile.aggregateMaxPowerKw, requestedA + requestedB),
+      dedicated: requestedB,
+      weight: urgency(vehicleA, requestedA) + urgency(vehicleB, requestedB),
+    };
+  });
+
+  const quotas = allocateStationPower(bids, stationAvailable, config.stationPowerPolicy);
+  state.chargingPowerKw = 0;
+  for (const [index, bid] of bids.entries()) {
+    const { pile, a, b, vehicleA, vehicleB, requestedA, requestedB } = bid;
+    const pileAvailable = quotas[index];
+    // Preserve the station reservation even when the local policy favors A.
+    const policy = config.stationPowerPolicy === "dedicated_first_station" ? "dedicated_first" : pile.allocationPolicy;
+    const allocated = allocatePilePower(requestedA, requestedB, pileAvailable, policy, [pile.universalWeight, pile.flashDedicatedWeight]);
     a.actualPowerKw = Math.min(a.maxPowerKw, allocated.universalKw);
     b.actualPowerKw = Math.min(b.maxPowerKw, allocated.dedicatedKw);
     if (vehicleA) {
@@ -502,9 +575,8 @@ function allocateCharging(state: SimulationState, config: SimulationRuntimeConfi
     if (allocated.limited && requestedA + requestedB > pile.aggregateMaxPowerKw) {
       pile.aggregateLimitedSec += 1;
       pile.curtailedEnergyKWh += Math.max(0, requestedA + requestedB - total) / 3600;
-      if (state.timeSec % 30 === 0) addEvent(state, "pile_aggregate_power_limited", `${pile.name} 请求 ${Math.round(requestedA + requestedB)}kW，受 2100kW 整桩上限约束`, "warning");
+      if (state.timeSec % 30 === 0) addEvent(state, "pile_aggregate_power_limited", `${pile.name} 请求 ${Math.round(requestedA + requestedB)}kW，受 ${pile.aggregateMaxPowerKw}kW 整桩上限约束`, "warning");
     }
-    remaining -= total;
     state.chargingPowerKw += total;
   }
 }
@@ -576,8 +648,8 @@ function sampleHistory(state: SimulationState, config: SimulationRuntimeConfig) 
     storageEnergyKWh: state.storage.energyKWh,
     queueLength: state.queue.length,
     chargingCount: state.vehicles.filter((vehicle) => vehicle.status === "charging").length,
-    powerA: connectors.find((item) => item.role === "universal")?.actualPowerKw ?? 0,
-    powerB: connectors.find((item) => item.role === "flash_dedicated")?.actualPowerKw ?? 0,
+    powerA: connectors.reduce((sum, item) => sum + (item.role === "universal" ? item.actualPowerKw : 0), 0),
+    powerB: connectors.reduce((sum, item) => sum + (item.role === "flash_dedicated" ? item.actualPowerKw : 0), 0),
   };
   state.history.push(sample);
   state.history = state.history.slice(-Math.max(2, Math.ceil(7200 / interval)));
@@ -586,11 +658,13 @@ function sampleHistory(state: SimulationState, config: SimulationRuntimeConfig) 
 export function assertSimulationInvariants(state: SimulationState, config: SimulationRuntimeConfig): void {
   const errors: string[] = [];
   const occupiedVehicles = new Set<string>();
+  let output = 0;
   for (const pile of state.piles) {
     const universal = pile.connectors.filter((item) => item.role === "universal");
     const dedicated = pile.connectors.filter((item) => item.role === "flash_dedicated");
     if (universal.length !== 1 || dedicated.length !== 1) errors.push(`${pile.id} 的 A/B 枪拓扑不合法`);
     const sum = pile.connectors.reduce((total, item) => total + item.actualPowerKw, 0);
+    output += sum;
     if (sum > config.pileAggregateMaxPowerKw + EPSILON) errors.push(`${pile.id} 超过整桩上限`);
     for (const target of pile.connectors) {
       if (target.actualPowerKw > config.connectorMaxPowerKw + EPSILON) errors.push(`${target.id} 超过单枪上限`);
@@ -608,6 +682,8 @@ export function assertSimulationInvariants(state: SimulationState, config: Simul
     if (vehicle.currentSocPercent + EPSILON < vehicle.initialSocPercent) errors.push(`${vehicle.id} SOC 异常下降`);
     if (vehicle.actualPowerKw > vehicle.requestedPowerKw + EPSILON) errors.push(`${vehicle.id} 实际功率超过请求`);
   }
+  if (!Number.isFinite(output) || Math.abs(output - state.chargingPowerKw) > EPSILON) errors.push("全站功率与枪口合计不一致");
+  if (output > config.stationBusMaxPowerKw + EPSILON) errors.push("全站功率超过母线上限");
   if (errors.length) throw new Error(errors.join("；"));
 }
 
@@ -657,9 +733,11 @@ export function addManualVehicle(state: SimulationState, config: SimulationRunti
 
 export function estimateRemainingChargeTime(vehicle: Vehicle): number {
   if (vehicle.currentSocPercent >= vehicle.targetSocPercent) return 0;
-  const allocationFactor = vehicle.actualPowerKw > EPSILON && vehicle.requestedPowerKw > EPSILON
+  const allocationFactor = vehicle.status === "charging" && vehicle.requestedPowerKw > EPSILON
     ? Math.max(0.15, Math.min(1, vehicle.actualPowerKw / vehicle.requestedPowerKw))
-    : 1;
+    : vehicle.actualPowerKw > EPSILON && vehicle.requestedPowerKw > EPSILON
+      ? Math.max(0.15, Math.min(1, vehicle.actualPowerKw / vehicle.requestedPowerKw))
+      : 1;
   let seconds = 0;
   let soc = vehicle.currentSocPercent;
   while (soc < vehicle.targetSocPercent - EPSILON) {

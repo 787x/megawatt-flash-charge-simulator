@@ -26,6 +26,8 @@ export const baseConfig: SimulationConfig = {
   gridMaxPowerKw: 1450,
   baseLoadKw: 45,
   stationBusMaxPowerKw: 2200,
+  pileCount: 1,
+  stationPowerPolicy: "equal_max_min",
   pileAggregateMaxPowerKw: 2100,
   connectorMaxPowerKw: 1500,
   flashChargingCurve: flashCurve.map((point) => ({ ...point })),

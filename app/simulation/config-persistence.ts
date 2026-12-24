@@ -1,5 +1,5 @@
 import { baseConfig, scenarioPresets } from "./presets.js";
-import type { SimulationConfig, SimulationConfigV3 } from "./types.js";
+import { stationPolicies, type SimulationConfig, type SimulationConfigV3 } from "./types.js";
 import {
   cloneVehicleModels,
   migrateConfigV2ToV3,
@@ -29,6 +29,13 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
 
   const obj = input as Record<string, unknown>;
 
+  if ("pileCount" in obj && (typeof obj.pileCount !== "number" || !Number.isInteger(obj.pileCount) || obj.pileCount < 1 || obj.pileCount > 8)) {
+    return { ok: false, error: "充电桩数量必须是 1–8 的整数" };
+  }
+  if ("stationPowerPolicy" in obj && !stationPolicies.some((policy) => policy === obj.stationPowerPolicy)) {
+    return { ok: false, error: "未知站级功率策略" };
+  }
+
   if (obj.schemaVersion === 3) {
     const v3 = obj as unknown as SimulationConfigV3;
     if (!Array.isArray(v3.vehicleModels)) {
@@ -43,6 +50,8 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
       ok: true,
       config: {
         ...rest,
+        pileCount: rest.pileCount ?? baseConfig.pileCount,
+        stationPowerPolicy: rest.stationPowerPolicy ?? baseConfig.stationPowerPolicy,
         schemaVersion: 3,
         vehicleModels: cloneVehicleModels(v3.vehicleModels),
       } as SimulationConfigV3,
