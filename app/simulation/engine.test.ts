@@ -15,6 +15,7 @@ import {
   getGridRatedCapacityUtilizationPercent,
   interpolateCurve,
   isVehicleEligibleForConnector,
+  setConnectorEnabled,
   setGridControl,
   setStorageEnergy,
   stepSimulation,
@@ -955,5 +956,116 @@ describe("8.5 手动车型选择与历史快照", () => {
     assert.equal(v2.chargingClass, "flash_capable");
     assert.equal(isVehicleEligibleForConnector(v1, b), false);
     assert.equal(isVehicleEligibleForConnector(v2, b), true);
+  });
+});
+
+describe("单枪手动故障注入与恢复", () => {
+  it("B 枪充电中注入故障时，保留已充 SOC、释放 B 枪并自动改派至空闲 A 枪", () => {
+    const config = { ...baseConfig, autoArrivalEnabled: false, movementSec: 1, handshakeSec: 1 };
+    let state = createEmptyState(config);
+    state = addManualVehicle(state, config, {
+      vehicleModelId: DEFAULT_FLASH_MODEL_ID,
+      capacity: 112,
+      maxPower: 1500,
+      initialSoc: 20,
+      targetSoc: 80,
+    });
+    // 推进至开始充电并充入一段电量
+    state = stepSimulation(state, config, 12);
+    const vehicleBefore = state.vehicles[0];
+    assert.equal(vehicleBefore.assignedConnectorId, "P1-B");
+    assert.equal(vehicleBefore.status, "charging");
+    assert.ok(vehicleBefore.currentSocPercent > 20);
+    const socBeforeFault = vehicleBefore.currentSocPercent;
+
+    // 对 B 枪注入故障，A 枪空闲应立即接管
+    state = setConnectorEnabled(state, "P1-B", false, config);
+    assertSimulationInvariants(state, config);
+    const connA = state.piles[0].connectors.find((c) => c.role === "universal")!;
+    const connB = state.piles[0].connectors.find((c) => c.role === "flash_dedicated")!;
+    const vehicleAfter = state.vehicles[0];
+    assert.equal(connB.enabled, false);
+    assert.equal(connB.currentVehicleId, undefined);
+    assert.equal(connB.actualPowerKw, 0);
+    assert.equal(connA.currentVehicleId, vehicleAfter.id);
+    assert.equal(vehicleAfter.assignedConnectorId, "P1-A");
+    assert.equal(vehicleAfter.status, "moving_to_bay");
+    assert.ok(vehicleAfter.currentSocPercent >= socBeforeFault);
+    assert.ok((vehicleAfter.chargingStartedAtSec ?? 0) >= (vehicleAfter.queuedAtSec ?? vehicleAfter.arrivalTimeSec));
+    assert.ok(state.events.some((e) => e.type === "connector_faulted"));
+
+    // 继续推进并恢复 B 枪
+    state = stepSimulation(state, config, 5);
+    assertSimulationInvariants(state, config);
+    state = setConnectorEnabled(state, "P1-B", true, config);
+    assert.equal(state.piles[0].connectors.find((c) => c.role === "flash_dedicated")!.enabled, true);
+    assert.ok(state.events.some((e) => e.type === "connector_restored"));
+  });
+
+  it("A 枪故障停用时普通车绝不分配到 B 枪，等待预测明确提示无兼容枪口，恢复后立即调度", () => {
+    const config = { ...baseConfig, autoArrivalEnabled: false };
+    let state = createEmptyState(config);
+    state = setConnectorEnabled(state, "P1-A", false, config);
+    state = addManualVehicle(state, config, {
+      vehicleModelId: DEFAULT_STANDARD_MODEL_ID,
+      capacity: 76,
+      maxPower: 520,
+      initialSoc: 25,
+      targetSoc: 85,
+    });
+    state = stepSimulation(state, config, 10);
+    assertSimulationInvariants(state, config);
+
+    const stdVehicle = state.vehicles[0];
+    assert.equal(stdVehicle.status, "queued");
+    assert.equal(stdVehicle.assignedConnectorId, undefined);
+    assert.equal(state.piles[0].connectors.find((c) => c.role === "flash_dedicated")!.currentVehicleId, undefined);
+
+    const estimate = estimateVehicleWaitTime(stdVehicle.id, state, config);
+    assert.equal(estimate.confidence, "low");
+    assert.ok(estimate.explanation.some((line) => line.includes("故障停用")));
+
+    // 恢复 A 枪后立即调度
+    state = setConnectorEnabled(state, "P1-A", true, config);
+    assertSimulationInvariants(state, config);
+    assert.equal(state.vehicles[0].assignedConnectorId, "P1-A");
+    assert.equal(state.vehicles[0].status, "moving_to_bay");
+  });
+
+  it("B 枪故障停用期间有普通车等待时不累计不兼容空闲时长", () => {
+    const config = { ...baseConfig, autoArrivalEnabled: false };
+    let state = createEmptyState(config);
+    state = setConnectorEnabled(state, "P1-B", false, config);
+    // 先放两辆普通车，占满 A 枪并让另一辆在队列等待
+    state = addManualVehicle(state, config, {
+      vehicleModelId: DEFAULT_STANDARD_MODEL_ID,
+      capacity: 76,
+      maxPower: 520,
+      initialSoc: 20,
+      targetSoc: 85,
+    });
+    state = addManualVehicle(state, config, {
+      vehicleModelId: DEFAULT_STANDARD_MODEL_ID,
+      capacity: 76,
+      maxPower: 520,
+      initialSoc: 20,
+      targetSoc: 85,
+    });
+    state = stepSimulation(state, config, 20);
+    assertSimulationInvariants(state, config);
+    const connB = state.piles[0].connectors.find((c) => c.role === "flash_dedicated")!;
+    assert.equal(connB.incompatibleIdleSec, 0);
+  });
+
+  it("双枪同时故障时充电功率归零且不变量保持通过", () => {
+    const config = { ...baseConfig, autoArrivalEnabled: false };
+    let state = createInitialState(config);
+    state = stepSimulation(state, config, 15);
+    state = setConnectorEnabled(state, "P1-A", false, config);
+    state = setConnectorEnabled(state, "P1-B", false, config);
+    state = stepSimulation(state, config, 5);
+    assertSimulationInvariants(state, config);
+    assert.equal(state.chargingPowerKw, 0);
+    assert.equal(state.invariantErrors.length, 0);
   });
 });

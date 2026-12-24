@@ -11,6 +11,7 @@ import {
   getEffectiveGridLimit,
   getGridAvailableCapacityUtilizationPercent,
   getGridRatedCapacityUtilizationPercent,
+  setConnectorEnabled,
   setGridControl,
   setStorageEnergy,
   stepSimulation,
@@ -28,7 +29,7 @@ import type {
   PowerLimitReason,
 } from "../simulation/types";
 import { normalizeSimulationConfig, cloneConfigV3, getScenarioConfigV3, parseSimulationConfig } from "../simulation/config-persistence";
-import { cloneChargingCurve, DEFAULT_FLASH_MODEL_ID, DEFAULT_STANDARD_MODEL_ID, DEFAULT_FLASH_CAPACITY_KWH, DEFAULT_STANDARD_CAPACITY_KWH, cloneDefaultChargingCurve, createVehicleModel as createVehicleModelHelper, renameVehicleModel as renameVehicleModelHelper, canChangeModelClass, changeModelClass, restoreDefaultCurve as restoreDefaultCurveHelper, isModelNameValid, isModelNameUnique, CAPACITY_MIN_KWH, CAPACITY_MAX_KWH, resolveVehicleModelId, isDefaultVehicleModel, canDeleteVehicleModel, deleteVehicleModel as deleteVehicleModelHelper } from "../simulation/vehicle-models";
+import { cloneChargingCurve, DEFAULT_FLASH_MODEL_ID, DEFAULT_STANDARD_MODEL_ID, DEFAULT_FLASH_CAPACITY_KWH, DEFAULT_STANDARD_CAPACITY_KWH, cloneDefaultChargingCurve, createVehicleModel as createVehicleModelHelper, renameVehicleModel as renameVehicleModelHelper, canChangeModelClass, changeModelClass, restoreDefaultCurve as restoreDefaultCurveHelper, isModelNameValid, isModelNameUnique, CAPACITY_MIN_KWH, CAPACITY_MAX_KWH, resolveVehicleModelId, isDefaultVehicleModel, canDeleteVehicleModel, deleteVehicleModel as deleteVehicleModelHelper, parseChargingCurveCsv, serializeChargingCurveCsv } from "../simulation/vehicle-models";
 
 const speedOptions = [1, 5, 10, 30, 60, 120, 300];
 const sampleOptions = [1, 5, 10, 30, 60];
@@ -145,27 +146,38 @@ function VehicleGlyph({ vehicle, compact = false, onClick }: { vehicle: Vehicle;
   );
 }
 
-function ConnectorBay({ connector, state, config, onVehicle }: { connector: Connector; state: SimulationState; config: SimulationConfigV3; onVehicle: (vehicle: Vehicle) => void }) {
+function ConnectorBay({ connector, state, config, onVehicle, onToggleEnabled }: { connector: Connector; state: SimulationState; config: SimulationConfigV3; onVehicle: (vehicle: Vehicle) => void; onToggleEnabled: (connectorId: string, enabled: boolean) => void }) {
+  const isFaulted = !connector.enabled;
   const vehicle = state.vehicles.find((item) => item.id === connector.currentVehicleId);
-  const isTurnover = !vehicle && connector.turnoverRemainingSec > 0;
+  const isTurnover = !isFaulted && !vehicle && connector.turnoverRemainingSec > 0;
   const standardWaiting = state.queue.filter((id) => state.vehicles.find((item) => item.id === id)?.chargingClass === "standard_dc").length;
   const flashWaiting = state.queue.length - standardWaiting;
-  const isIncompatibleIdle = connector.role === "flash_dedicated" && !vehicle && !isTurnover && standardWaiting > 0 && flashWaiting === 0;
-  const isLimited = connector.requestedPowerKw > connector.actualPowerKw + 1;
+  const isIncompatibleIdle = !isFaulted && connector.role === "flash_dedicated" && !vehicle && !isTurnover && standardWaiting > 0 && flashWaiting === 0;
+  const isLimited = !isFaulted && connector.requestedPowerKw > connector.actualPowerKw + 1;
   const remainingChargeSec = vehicle ? estimateRemainingChargeTime(vehicle) : 0;
   const limitLabels = vehicle?.limitReasons.filter((reason) => reason !== "none").map((reason) => limitReasonNames[reason]) ?? [];
   const roleName = connector.role === "universal" ? "通用枪" : "闪充专用枪";
   const eligibility = connector.role === "universal" ? "闪充兼容 / 普通直流" : "仅闪充兼容车辆";
   return (
-    <article className={`connector-bay ${connector.role} ${isIncompatibleIdle ? "incompatible" : ""} ${isTurnover ? "turnover" : ""} ${isLimited ? "limited" : ""}`}>
+    <article className={`connector-bay ${connector.role} ${isFaulted ? "faulted" : ""} ${isIncompatibleIdle ? "incompatible" : ""} ${isTurnover ? "turnover" : ""} ${isLimited ? "limited" : ""}`}>
       <div className="connector-head">
         <div>
           <span className="connector-letter">{connector.role === "universal" ? "A" : "B"}</span>
           <span className="connector-identity"><strong>{roleName}</strong><small>{eligibility}</small></span>
         </div>
-        <span className={`state-dot ${isLimited ? "warn" : vehicle ? "busy" : isTurnover || isIncompatibleIdle ? "warn" : "idle"}`}>
-          {vehicle ? statusNames[vehicle.status] : isTurnover ? "换车中" : isIncompatibleIdle ? "不兼容空闲" : "空闲"}
-        </span>
+        <div className="connector-head-status">
+          <span className={`state-dot ${isFaulted ? "fault" : isLimited ? "warn" : vehicle ? "busy" : isTurnover || isIncompatibleIdle ? "warn" : "idle"}`}>
+            {isFaulted ? "故障停用" : vehicle ? statusNames[vehicle.status] : isTurnover ? "换车中" : isIncompatibleIdle ? "不兼容空闲" : "空闲"}
+          </span>
+          <button
+            type="button"
+            className={`connector-fault-btn ${isFaulted ? "restore" : ""}`}
+            onClick={() => onToggleEnabled(connector.id, isFaulted)}
+            aria-label={isFaulted ? `恢复${connector.displayName}` : `对${connector.displayName}注入故障`}
+          >
+            {isFaulted ? "恢复枪口" : "注入故障"}
+          </button>
+        </div>
       </div>
       <div className="connector-power-grid">
         <div className="primary-reading"><span>实际功率</span><strong>{Math.round(connector.actualPowerKw).toLocaleString("zh-CN")}<small>kW</small></strong></div>
@@ -178,7 +190,8 @@ function ConnectorBay({ connector, state, config, onVehicle }: { connector: Conn
           <div className="connector-soc"><div><span>SOC</span><strong>{vehicle.currentSocPercent.toFixed(1)}%</strong><small>目标 {vehicle.targetSocPercent}%</small></div><i><em style={{ width: `${Math.min(100, vehicle.currentSocPercent)}%` }} /><b style={{ left: `${Math.min(100, vehicle.targetSocPercent)}%` }} /></i></div>
           <div className="session-eta"><span>预计剩余</span><strong>{remainingChargeSec > 0 ? formatDuration(remainingChargeSec) : "—"}</strong></div>
         </div>
-      </div> : <div className="connector-empty"><strong>{isTurnover ? `车位周转 ${formatDuration(connector.turnoverRemainingSec)}` : isIncompatibleIdle ? "枪口可用，但无兼容车辆" : "暂无接入车辆"}</strong><span>{isTurnover ? `周转完成后继续调度 · 默认 ${formatDuration(config.turnoverSec)}` : isIncompatibleIdle ? `${standardWaiting} 辆普通直流车辆仅可使用 A 通用枪` : "等待调度兼容车辆"}</span></div>}
+      </div> : <div className="connector-empty"><strong>{isFaulted ? "枪口已故障停用" : isTurnover ? `车位周转 ${formatDuration(connector.turnoverRemainingSec)}` : isIncompatibleIdle ? "枪口可用，但无兼容车辆" : "暂无接入车辆"}</strong><span>{isFaulted ? (connector.role === "universal" ? "普通直流车辆无法使用 B 枪，需等待 A 枪恢复" : "闪充兼容车辆将回落使用 A 通用枪") : isTurnover ? `周转完成后继续调度 · 默认 ${formatDuration(config.turnoverSec)}` : isIncompatibleIdle ? `${standardWaiting} 辆普通直流车辆仅可使用 A 通用枪` : "等待调度兼容车辆"}</span></div>}
+      {isFaulted && <p className="connector-note danger"><strong>故障停用</strong><span>点击“恢复枪口”重新参与调度</span></p>}
       {vehicle?.chargingClass === "flash_capable" && connector.role === "universal" && <p className="connector-note">闪充兼容车当前使用 A 通用枪</p>}
       {isLimited && <p className="connector-note warning"><strong>功率受限</strong><span>{limitLabels.length ? limitLabels.join(" · ") : "实际功率低于请求功率"}</span></p>}
       {isIncompatibleIdle && <p className="connector-note warning"><strong>B 枪空闲</strong><span>等待车辆与专用枪不兼容</span></p>}
@@ -301,6 +314,7 @@ export function Dashboard() {
   const [stationCollapsedHeight, setStationCollapsedHeight] = useState(0);
   const [topbarHeight, setTopbarHeight] = useState(68);
   const importRef = useRef<HTMLInputElement>(null);
+  const curveImportRef = useRef<HTMLInputElement>(null);
   const queueListRef = useRef<HTMLDivElement>(null);
   const stationPanelRef = useRef<HTMLElement>(null);
   const topbarRef = useRef<HTMLElement>(null);
@@ -403,8 +417,8 @@ export function Dashboard() {
   const effectiveGridLimit = getEffectiveGridLimit(state, config);
   const chargingVehicles = state.vehicles.filter((vehicle) => vehicle.status === "charging");
   const completedVehicles = state.vehicles.filter((vehicle) => ["disconnecting", "departing", "departed"].includes(vehicle.status));
-  const flashWaits = state.vehicles.filter((vehicle) => vehicle.chargingClass === "flash_capable" && vehicle.chargingStartedAtSec !== undefined).map((vehicle) => vehicle.chargingStartedAtSec! - (vehicle.queuedAtSec ?? vehicle.arrivalTimeSec));
-  const standardWaits = state.vehicles.filter((vehicle) => vehicle.chargingClass === "standard_dc" && vehicle.chargingStartedAtSec !== undefined).map((vehicle) => vehicle.chargingStartedAtSec! - (vehicle.queuedAtSec ?? vehicle.arrivalTimeSec));
+  const flashWaits = state.vehicles.filter((vehicle) => vehicle.chargingClass === "flash_capable" && vehicle.chargingStartedAtSec !== undefined).map((vehicle) => Math.max(0, vehicle.chargingStartedAtSec! - (vehicle.queuedAtSec ?? vehicle.arrivalTimeSec)));
+  const standardWaits = state.vehicles.filter((vehicle) => vehicle.chargingClass === "standard_dc" && vehicle.chargingStartedAtSec !== undefined).map((vehicle) => Math.max(0, vehicle.chargingStartedAtSec! - (vehicle.queuedAtSec ?? vehicle.arrivalTimeSec)));
   const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
   const allWaits = [...flashWaits, ...standardWaits];
   const activeLimit = connectors.some((item) => item.requestedPowerKw > item.actualPowerKw + 1);
@@ -423,7 +437,8 @@ export function Dashboard() {
   const storageFlowLabel = state.storage.powerKw > 0 ? "储能送入母线" : state.storage.powerKw < 0 ? "母线向储能充电" : "储能待机";
   const storageStateLabel = state.storage.powerKw > 0 ? "放电" : state.storage.powerKw < 0 ? "充电" : "待机";
   const aConnectorVehicle = state.vehicles.find((vehicle) => vehicle.id === connectorA.currentVehicleId);
-  const stationNoticeActive = activeLimit || state.gridControl.mode !== "normal" || (!connectorB.currentVehicleId && connectorB.turnoverRemainingSec <= 0 && standardWaiting > 0 && flashWaiting === 0) || (aConnectorVehicle?.chargingClass === "flash_capable" && standardWaiting > 0);
+  const hasConnectorFault = !connectorA.enabled || !connectorB.enabled;
+  const stationNoticeActive = hasConnectorFault || activeLimit || state.gridControl.mode !== "normal" || (connectorB.enabled && !connectorB.currentVehicleId && connectorB.turnoverRemainingSec <= 0 && standardWaiting > 0 && flashWaiting === 0) || (aConnectorVehicle?.chargingClass === "flash_capable" && standardWaiting > 0);
   const visibleQueueIds = queueExpanded ? state.queue : state.queue.slice(0, queuePreviewLimit);
   const hiddenQueueCount = Math.max(0, state.queue.length - queuePreviewLimit);
   const sourceNote = config.universalPolicyCapKw ? `A 枪启用 ${config.universalPolicyCapKw}kW 案例策略上限` : "A/B 单枪铭牌上限均为 1500kW";
@@ -517,6 +532,36 @@ export function Dashboard() {
     setToast("已恢复类别默认曲线");
   };
 
+  const handleExportCurveCsv = () => {
+    if (!selectedVehicleModel) return;
+    const csv = serializeChargingCurveCsv(selectedVehicleModel.chargingCurve);
+    download(`${selectedVehicleModel.name}-充电曲线.csv`, csv, "text/csv;charset=utf-8");
+    setToast(`已导出“${selectedVehicleModel.name}”充电曲线 CSV`);
+  };
+
+  const handleImportCurveCsv = async (file?: File) => {
+    if (!file || !selectedVehicleModel) return;
+    try {
+      const result = parseChargingCurveCsv(await file.text());
+      if (!result.ok) {
+        setToast(`曲线导入失败：${result.error}`);
+        return;
+      }
+      updateVehicleModel(selectedVehicleModel.id, (m) => ({ ...m, chargingCurve: result.points }));
+      setToast(`已导入 ${result.points.length} 个曲线控制点（仅影响后续生成车辆）`);
+    } catch (error) {
+      setToast(`曲线导入失败：${error instanceof Error ? error.message : "读取文件失败"}`);
+    }
+  };
+
+  const handleToggleConnector = (connectorId: string, enabled: boolean) => {
+    const target = connectors.find((item) => item.id === connectorId);
+    setState((current) => setConnectorEnabled(current, connectorId, enabled, config));
+    if (target) {
+      setToast(enabled ? `${target.displayName} 已恢复可用` : `${target.displayName} 已故障停用`);
+    }
+  };
+
   const handleDeleteModel = () => {
     if (!selectedVehicleModel) return;
     const result = deleteVehicleModelHelper(config.vehicleModels, selectedVehicleModel.id);
@@ -583,6 +628,9 @@ export function Dashboard() {
   const selectedRemainingCharge = selectedLiveVehicle && ["moving_to_bay", "connecting", "charging"].includes(selectedLiveVehicle.status) ? estimateRemainingChargeTime(selectedLiveVehicle) : 0;
 
   const diagnostics = (() => {
+    if (!connectorA.enabled && !connectorB.enabled) return "A 通用枪与 B 闪充专用枪均已故障停用，站点暂停对外充电服务；请恢复至少一把枪口。";
+    if (!connectorA.enabled) return `A 通用枪已故障停用，队列中的普通直流车辆无法使用 B 枪；闪充车辆仍可使用 B 专用枪。`;
+    if (!connectorB.enabled) return `B 闪充专用枪已故障停用，闪充兼容车辆将回落至 A 通用枪与普通车辆共享服务能力。`;
     if (state.gridControl.mode === "outage") return `电网已手动断电，当前充电与基础负荷仅由储能支撑；储能达到最低 SOC 后站端输出将降为 0。`;
     if (state.gridControl.mode === "limited") return `电网正在执行 ${effectiveGridLimit}kW 临时功率上限，储能会在能力范围内补足车辆充电需求。`;
     if (!connectorB.currentVehicleId && standardWaiting > 0 && flashWaiting === 0) return `虽然 B 专用枪当前空闲，但队列中的 ${standardWaiting} 辆车均为普通车辆，只能等待 A 通用枪。`;
@@ -716,7 +764,7 @@ export function Dashboard() {
         </aside>
 
         <section ref={stationPanelRef} className="station-panel panel">
-          <div className="panel-title station-title"><div><h2>01# 兆瓦闪充站 · 双枪作业</h2></div><div className="station-status"><span className={activeLimit || state.gridControl.mode !== "normal" ? "warning-text" : "ok-text"}>{state.gridControl.mode === "outage" ? "电网断电 · 储能支撑" : state.gridControl.mode === "limited" ? `电网临时限至 ${effectiveGridLimit}kW` : activeLimit ? "功率受限" : "运行正常"}</span><small>T+{formatTime(state.timeSec)}</small></div></div>
+          <div className="panel-title station-title"><div><h2>01# 兆瓦闪充站 · 双枪作业</h2></div><div className="station-status"><span className={hasConnectorFault || activeLimit || state.gridControl.mode !== "normal" ? "warning-text" : "ok-text"}>{!connectorA.enabled && !connectorB.enabled ? "双枪故障停用" : !connectorA.enabled ? "A 枪故障停用" : !connectorB.enabled ? "B 枪故障停用" : state.gridControl.mode === "outage" ? "电网断电 · 储能支撑" : state.gridControl.mode === "limited" ? `电网临时限至 ${effectiveGridLimit}kW` : activeLimit ? "功率受限" : "运行正常"}</span><small>T+{formatTime(state.timeSec)}</small></div></div>
           <div className="energy-summary" aria-label="电网、直流母线与储能功率流向">
             <article className={`energy-summary-item grid-node ${state.gridControl.mode}`}><span className="energy-node-mark">电网</span><div><span className="energy-node-label">电网输入</span><strong>{Math.round(state.gridPowerKw).toLocaleString("zh-CN")}<small>kW</small></strong><p>{gridStatusLabel} · 上限 {Math.round(effectiveGridLimit).toLocaleString("zh-CN")}</p></div></article>
             <div className={`energy-flow-line ${state.gridPowerKw > 0 ? "active" : ""}`} aria-label={`电网向母线输入 ${Math.round(state.gridPowerKw).toLocaleString("zh-CN")} kW`}><span aria-hidden="true">→</span><small>送入母线</small><b>{Math.round(state.gridPowerKw).toLocaleString("zh-CN")} kW</b></div>
@@ -729,7 +777,7 @@ export function Dashboard() {
             <section className="pile-workspace" aria-label={pile.name}>
               <header className="pile-overview"><div><h3>{pile.name}</h3><p>单枪上限 {config.connectorMaxPowerKw.toLocaleString("zh-CN")} kW · {policyNames[config.pilePolicy]}</p></div><div className="pile-output"><span>双枪实际 / 请求</span><strong>{Math.round(pileActualPowerKw).toLocaleString("zh-CN")}<small>/ {Math.round(pileRequestedPowerKw).toLocaleString("zh-CN")} kW</small></strong><p>整桩共享上限 {config.pileAggregateMaxPowerKw.toLocaleString("zh-CN")} kW</p></div></header>
               <div className={`shared-meter ${pileRequestedPowerKw > pileActualPowerKw + 1 ? "limited" : ""}`}><i style={{ width: `${Math.min(100, pileActualPowerKw / config.pileAggregateMaxPowerKw * 100)}%` }} /></div>
-              <div className="bay-grid"><ConnectorBay connector={connectorA} state={state} config={config} onVehicle={setSelectedVehicle} /><ConnectorBay connector={connectorB} state={state} config={config} onVehicle={setSelectedVehicle} /></div>
+              <div className="bay-grid"><ConnectorBay connector={connectorA} state={state} config={config} onVehicle={setSelectedVehicle} onToggleEnabled={handleToggleConnector} /><ConnectorBay connector={connectorB} state={state} config={config} onVehicle={setSelectedVehicle} onToggleEnabled={handleToggleConnector} /></div>
               <div className="pile-context"><span>A {Math.round(connectorA.actualPowerKw).toLocaleString("zh-CN")} kW</span><span className={activeLimit ? "warning-text" : ""}>{activeLimit ? "实际功率低于请求" : "按当前请求输出"}</span><span>B {Math.round(connectorB.actualPowerKw).toLocaleString("zh-CN")} kW</span></div>
             </section>
             <section className="queue-zone" aria-label="车辆等候队列">
@@ -783,6 +831,9 @@ export function Dashboard() {
                   <label><span>类别</span><select value={selectedVehicleModel.chargingClass} onChange={(event) => handleChangeClass(event.target.value as VehicleChargingClass)}><option value="flash_capable">闪充车型</option><option value="standard_dc">普通车型</option></select></label>
                   <label><span>容量</span><input type="number" min={CAPACITY_MIN_KWH} max={CAPACITY_MAX_KWH} step={1} value={selectedVehicleModel.usableBatteryCapacityKWh} onChange={(event) => handleUpdateCapacity(Number(event.target.value))} /><small>kWh</small></label>
                   <button className="model-tool-btn restore-btn" onClick={handleRestoreDefaultCurve}>恢复默认曲线</button>
+                  <button className="model-tool-btn" onClick={() => curveImportRef.current?.click()}>导入 CSV</button>
+                  <button className="model-tool-btn" onClick={handleExportCurveCsv}>导出 CSV</button>
+                  <input ref={curveImportRef} hidden type="file" accept=".csv,text/csv" onChange={(event) => { void handleImportCurveCsv(event.target.files?.[0]); event.target.value = ""; }} />
                 </div>
               </div>
               <p>模型输入，修改仅影响之后生成的车辆。点击并上下拖动柱体即可调节功率。</p>

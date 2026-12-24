@@ -19,9 +19,11 @@ import {
   deleteVehicleModel,
   isDefaultVehicleModel,
   migrateConfigV2ToV3,
+  parseChargingCurveCsv,
   renameVehicleModel,
   resolveVehicleModelId,
   restoreDefaultCurve,
+  serializeChargingCurveCsv,
   validateVehicleModels,
 } from "./vehicle-models.js";
 
@@ -528,5 +530,69 @@ describe("deleteVehicleModel", () => {
     const result = deleteVehicleModel(models, "nonexistent");
     assert.equal(result.ok, false);
     assert.equal(models.length, 2);
+  });
+});
+
+describe("充电曲线 CSV 导入与导出", () => {
+  it("解析带表头、BOM、中文逗号与单位后缀的合法 CSV 并按 SOC 升序排序", () => {
+    const csv = "\uFEFFSOC(%),功率(kW)\r\n# 注释行\r\n80%，800kW\r\n0%, 400 kW\r\n20%;1500\r\n100\t0\r\n";
+    const result = parseChargingCurveCsv(csv);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.deepEqual(result.points, [
+      { soc: 0, powerKw: 400 },
+      { soc: 20, powerKw: 1500 },
+      { soc: 80, powerKw: 800 },
+      { soc: 100, powerKw: 0 },
+    ]);
+  });
+
+  it("支持无表头的纯数据 CSV", () => {
+    const result = parseChargingCurveCsv("10,900\n50,1200\n90,300");
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.deepEqual(result.points, [
+      { soc: 10, powerKw: 900 },
+      { soc: 50, powerKw: 1200 },
+      { soc: 90, powerKw: 300 },
+    ]);
+  });
+
+  it("拒绝重复 SOC、越界值、非数字与点数不足", () => {
+    const dup = parseChargingCurveCsv("soc,powerKw\n10,500\n10,600\n80,300");
+    assert.equal(dup.ok, false);
+    if (!dup.ok) assert.ok(dup.error.includes("重复 SOC"));
+
+    const socOut = parseChargingCurveCsv("soc,powerKw\n-5,500\n80,300");
+    assert.equal(socOut.ok, false);
+    if (!socOut.ok) assert.ok(socOut.error.includes("第 2 行"));
+
+    const powerOut = parseChargingCurveCsv("soc,powerKw\n0,1600\n80,300");
+    assert.equal(powerOut.ok, false);
+    if (!powerOut.ok) assert.ok(powerOut.error.includes("第 2 行"));
+
+    const badNum = parseChargingCurveCsv("soc,powerKw\n0,400\n50,abc");
+    assert.equal(badNum.ok, false);
+    if (!badNum.ok) assert.ok(badNum.error.includes("第 3 行"));
+
+    const tooFew = parseChargingCurveCsv("soc,powerKw\n0,400");
+    assert.equal(tooFew.ok, false);
+    if (!tooFew.ok) assert.ok(tooFew.error.includes("至少需要 2 个"));
+  });
+
+  it("拒绝超过 101 个控制点", () => {
+    const lines = Array.from({ length: 102 }, (_, index) => `${(index * 0.5).toFixed(1)},500`);
+    const result = parseChargingCurveCsv(`soc,powerKw\n${lines.join("\n")}`);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.ok(result.error.includes("最多支持 101 个"));
+  });
+
+  it("serializeChargingCurveCsv 导出后再解析往返一致", () => {
+    const csv = serializeChargingCurveCsv(flashCurve);
+    assert.ok(csv.startsWith("\uFEFFsoc,powerKw\n"));
+    const parsed = parseChargingCurveCsv(csv);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.deepEqual(parsed.points, flashCurve);
   });
 });

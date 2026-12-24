@@ -196,7 +196,9 @@ export type SimulationEventType =
   | "grid_outage"
   | "grid_restored"
   | "grid_limit_changed"
-  | "storage_energy_adjusted";
+  | "storage_energy_adjusted"
+  | "connector_faulted"
+  | "connector_restored";
 
 export interface SimulationEvent {
   id: string;
