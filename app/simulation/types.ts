@@ -1,3 +1,6 @@
+import type { StorageStrategy, TariffTier, TouTariffConfig } from "./tariff.js";
+export type { StorageStrategy, TariffTier, TouTariffConfig };
+
 export type VehicleChargingClass = "flash_capable" | "standard_dc";
 export type ConnectorRole = "universal" | "flash_dedicated";
 export type GridControlMode = "normal" | "outage" | "limited";
@@ -177,6 +180,7 @@ export interface SimulationConfig {
   disconnectSec: number;
   turnoverSec: number;
   historySampleSec: number;
+  tariff?: TouTariffConfig;
 }
 
 export interface SimulationConfigV3 extends Omit<SimulationConfig, "schemaVersion" | "flashChargingCurve" | "standardChargingCurve"> {
@@ -241,6 +245,9 @@ export interface SimulationState {
   cumulativeGridImportEnergyKWh: number;
   cumulativeRatedGridCapacityEnergyKWh: number;
   cumulativeAvailableGridCapacityEnergyKWh: number;
+  cumulativeGridCostYuan: number;
+  cumulativeBaselineNoStorageCostYuan: number;
+  cumulativeDeliveredEnergyKWh: number;
   hasGridDisturbanceOccurred: boolean;
   randomState: number;
   nextAutoArrivalSec: number;

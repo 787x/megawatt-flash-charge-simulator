@@ -1,4 +1,5 @@
 import { baseConfig, makeVehicle } from "./presets.js";
+import { createDefaultTariffConfig, getTariffAtTime } from "./tariff.js";
 import type {
   AllocationResult,
   ChargingCurvePoint,
@@ -18,6 +19,7 @@ import type {
 import { resolveVehicleModels, type SimulationRuntimeConfig } from "./vehicle-models.js";
 
 const EPSILON = 0.001;
+const MAX_AUTO_VEHICLES = 5000;
 
 export function interpolateCurve(points: ChargingCurvePoint[], soc: number): number {
   const sorted = [...points].sort((a, b) => a.soc - b.soc);
@@ -187,6 +189,9 @@ export function createInitialState(config: SimulationRuntimeConfig = baseConfig)
     cumulativeGridImportEnergyKWh: 0,
     cumulativeRatedGridCapacityEnergyKWh: 0,
     cumulativeAvailableGridCapacityEnergyKWh: 0,
+    cumulativeGridCostYuan: 0,
+    cumulativeBaselineNoStorageCostYuan: 0,
+    cumulativeDeliveredEnergyKWh: 0,
     hasGridDisturbanceOccurred: false,
     randomState: config.randomSeed || 1,
     nextAutoArrivalSec: Math.max(15, 3600 / Math.max(1, config.arrivalRatePerHour)),
@@ -342,8 +347,7 @@ function candidateForConnector(state: SimulationState, connector: Connector, exc
   return candidates[0];
 }
 
-export function dispatchVehicles(input: SimulationState, config: SimulationRuntimeConfig): SimulationState {
-  const state = structuredClone(input);
+function dispatchVehiclesInPlace(state: SimulationState, config: SimulationRuntimeConfig): SimulationState {
   const free = state.piles.flatMap((pile) => pile.enabled ? pile.connectors.filter((item) => item.enabled && !item.currentVehicleId && item.turnoverRemainingSec <= 0) : []);
   const ordered = [...free].sort((a, b) => (a.role === b.role ? 0 : a.role === "flash_dedicated" ? -1 : 1));
   const selected = new Set<string>();
@@ -378,6 +382,10 @@ export function dispatchVehicles(input: SimulationState, config: SimulationRunti
     else target.servedStandard += 1;
   }
   return state;
+}
+
+export function dispatchVehicles(input: SimulationState, config: SimulationRuntimeConfig): SimulationState {
+  return dispatchVehiclesInPlace(structuredClone(input), config);
 }
 
 function nextRandom(state: SimulationState): number {
@@ -588,6 +596,7 @@ function updateEnergy(state: SimulationState, config: SimulationRuntimeConfig) {
     if (!vehicle) continue;
     const delta = target.actualPowerKw * vehicle.chargingEfficiency / 3600;
     vehicle.deliveredEnergyKWh += delta;
+    state.cumulativeDeliveredEnergyKWh = (state.cumulativeDeliveredEnergyKWh ?? 0) + delta;
     vehicle.currentSocPercent = Math.min(vehicle.targetSocPercent, vehicle.currentSocPercent + delta / vehicle.usableBatteryCapacityKWh * 100);
     if (vehicle.currentSocPercent + EPSILON >= vehicle.targetSocPercent) {
       vehicle.currentSocPercent = vehicle.targetSocPercent;
@@ -601,11 +610,38 @@ function updateEnergy(state: SimulationState, config: SimulationRuntimeConfig) {
   const load = state.chargingPowerKw + config.baseLoadKw;
   const gridLimit = getEffectiveGridLimit(state, config);
   const deficit = Math.max(0, load - gridLimit);
-  const discharge = Math.min(deficit, storageAvailableDischarge(state));
+  const shavingDischarge = Math.min(deficit, storageAvailableDischarge(state));
   const spareGrid = Math.max(0, gridLimit - load);
-  const maxEnergy = state.storage.capacityKWh * state.storage.maxSocPercent / 100;
-  const roomPower = Math.max(0, (maxEnergy - state.storage.energyKWh) * 3600 / state.storage.chargeEfficiency);
-  const charge = Math.min(spareGrid, state.storage.maxChargePowerKw, roomPower);
+  const tariff = config.tariff ?? createDefaultTariffConfig();
+
+  let discharge = shavingDischarge;
+  let charge = 0;
+
+  if (tariff.storageStrategy === "tou_arbitrage_and_shaving") {
+    const { tier } = getTariffAtTime(state.timeSec, tariff);
+    if (tier === "peak") {
+      const arbMinSoc = Math.max(state.storage.minSocPercent, tariff.arbitrageDischargeMinSocPercent);
+      const arbMinEnergy = state.storage.capacityKWh * arbMinSoc / 100;
+      const arbUsable = Math.min(
+        state.storage.maxDischargePowerKw,
+        Math.max(0, (state.storage.energyKWh - arbMinEnergy) * 3600 * state.storage.dischargeEfficiency),
+      );
+      discharge = Math.max(shavingDischarge, Math.min(load, arbUsable));
+      charge = 0;
+    } else if (tier === "valley") {
+      const arbMaxSoc = Math.min(state.storage.maxSocPercent, tariff.arbitrageChargeMaxSocPercent);
+      const maxEnergy = state.storage.capacityKWh * arbMaxSoc / 100;
+      const roomPower = Math.max(0, (maxEnergy - state.storage.energyKWh) * 3600 / state.storage.chargeEfficiency);
+      charge = Math.min(spareGrid, state.storage.maxChargePowerKw, roomPower);
+    } else {
+      charge = 0;
+    }
+  } else {
+    const maxEnergy = state.storage.capacityKWh * state.storage.maxSocPercent / 100;
+    const roomPower = Math.max(0, (maxEnergy - state.storage.energyKWh) * 3600 / state.storage.chargeEfficiency);
+    charge = Math.min(spareGrid, state.storage.maxChargePowerKw, roomPower);
+  }
+
   state.storage.powerKw = discharge - charge;
   if (discharge > 0) {
     const energy = discharge / state.storage.dischargeEfficiency / 3600;
@@ -623,6 +659,10 @@ function updateGridEnergyStatistics(state: SimulationState, config: SimulationRu
   state.cumulativeGridImportEnergyKWh = (state.cumulativeGridImportEnergyKWh ?? 0) + Math.max(0, state.gridPowerKw) / 3600;
   state.cumulativeRatedGridCapacityEnergyKWh = (state.cumulativeRatedGridCapacityEnergyKWh ?? 0) + Math.max(0, config.gridMaxPowerKw) / 3600;
   state.cumulativeAvailableGridCapacityEnergyKWh = (state.cumulativeAvailableGridCapacityEnergyKWh ?? 0) + getEffectiveGridLimit(state, config) / 3600;
+  const { priceYuanPerKWh } = getTariffAtTime(state.timeSec, config.tariff);
+  const load = state.chargingPowerKw + config.baseLoadKw;
+  state.cumulativeGridCostYuan = (state.cumulativeGridCostYuan ?? 0) + Math.max(0, state.gridPowerKw) / 3600 * priceYuanPerKWh;
+  state.cumulativeBaselineNoStorageCostYuan = (state.cumulativeBaselineNoStorageCostYuan ?? 0) + Math.max(0, load) / 3600 * priceYuanPerKWh;
 }
 
 function updateIncompatibleIdle(state: SimulationState) {
@@ -687,12 +727,11 @@ export function assertSimulationInvariants(state: SimulationState, config: Simul
   if (errors.length) throw new Error(errors.join("；"));
 }
 
-function stepOne(input: SimulationState, config: SimulationRuntimeConfig): SimulationState {
-  let state = structuredClone(input);
+function stepOneInPlace(state: SimulationState, config: SimulationRuntimeConfig): SimulationState {
   state.timeSec += 1;
   progressPhases(state, config);
-  if (config.autoArrivalEnabled && state.timeSec >= state.nextAutoArrivalSec && state.vehicles.length < 500) addAutomaticVehicle(state, config);
-  state = dispatchVehicles(state, config);
+  if (config.autoArrivalEnabled && state.timeSec >= state.nextAutoArrivalSec && state.vehicles.length < MAX_AUTO_VEHICLES) addAutomaticVehicle(state, config);
+  dispatchVehiclesInPlace(state, config);
   allocateCharging(state, config);
   updateEnergy(state, config);
   updateGridEnergyStatistics(state, config);
@@ -707,10 +746,16 @@ function stepOne(input: SimulationState, config: SimulationRuntimeConfig): Simul
   return state;
 }
 
-export function stepSimulation(input: SimulationState, config: SimulationRuntimeConfig, deltaTimeSec = 1): SimulationState {
-  let state = input;
-  for (let second = 0; second < Math.max(1, Math.floor(deltaTimeSec)); second += 1) state = stepOne(state, config);
+export function stepSimulationInPlace(state: SimulationState, config: SimulationRuntimeConfig, deltaTimeSec = 1): SimulationState {
+  const steps = Math.max(1, Math.floor(deltaTimeSec));
+  for (let second = 0; second < steps; second += 1) {
+    stepOneInPlace(state, config);
+  }
   return state;
+}
+
+export function stepSimulation(input: SimulationState, config: SimulationRuntimeConfig, deltaTimeSec = 1): SimulationState {
+  return stepSimulationInPlace(structuredClone(input), config, deltaTimeSec);
 }
 
 export function addManualVehicle(state: SimulationState, config: SimulationRuntimeConfig, input: { vehicleModelId: string; capacity: number; maxPower: number; initialSoc: number; targetSoc: number }): SimulationState {

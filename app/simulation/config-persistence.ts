@@ -1,4 +1,5 @@
 import { baseConfig, scenarioPresets } from "./presets.js";
+import { cloneTariffConfig, createDefaultTariffConfig, validateTariffConfig } from "./tariff.js";
 import { stationPolicies, type SimulationConfig, type SimulationConfigV3 } from "./types.js";
 import {
   cloneVehicleModels,
@@ -12,8 +13,13 @@ let _baseConfigV3: SimulationConfigV3 | null = null;
 export function getBaseConfigV3(): SimulationConfigV3 {
   if (!_baseConfigV3) {
     const v3Partial = migrateConfigV2ToV3(baseConfig);
-    const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, ...rest } = baseConfig;
-    _baseConfigV3 = { ...rest, schemaVersion: 3, vehicleModels: v3Partial.vehicleModels } as SimulationConfigV3;
+    const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, tariff: _t, ...rest } = baseConfig;
+    _baseConfigV3 = {
+      ...rest,
+      schemaVersion: 3,
+      vehicleModels: v3Partial.vehicleModels,
+      tariff: createDefaultTariffConfig(),
+    } as SimulationConfigV3;
   }
   return _baseConfigV3;
 }
@@ -35,6 +41,10 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
   if ("stationPowerPolicy" in obj && !stationPolicies.some((policy) => policy === obj.stationPowerPolicy)) {
     return { ok: false, error: "未知站级功率策略" };
   }
+  const tariffResult = validateTariffConfig(obj.tariff);
+  if (!tariffResult.ok) {
+    return { ok: false, error: tariffResult.error };
+  }
 
   if (obj.schemaVersion === 3) {
     const v3 = obj as unknown as SimulationConfigV3;
@@ -45,7 +55,7 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
     if (errors.length > 0) {
       return { ok: false, error: `车型目录不合法：${errors.map((e) => e.message).join("；")}` };
     }
-    const { vehicleModels: _ignored, ...rest } = v3;
+    const { vehicleModels: _ignored, tariff: _ignoredTariff, ...rest } = v3;
     return {
       ok: true,
       config: {
@@ -54,6 +64,7 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
         stationPowerPolicy: rest.stationPowerPolicy ?? baseConfig.stationPowerPolicy,
         schemaVersion: 3,
         vehicleModels: cloneVehicleModels(v3.vehicleModels),
+        tariff: tariffResult.tariff,
       } as SimulationConfigV3,
     };
   }
@@ -66,13 +77,14 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
     if (errors.length > 0) {
       return { ok: false, error: `v2 迁移后车型目录不合法：${errors.map((e) => e.message).join("；")}` };
     }
-    const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, ...rest } = merged;
+    const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, tariff: _ignoredTariff, ...rest } = merged;
     return {
       ok: true,
       config: {
         ...rest,
         schemaVersion: 3,
         vehicleModels: v3Partial.vehicleModels,
+        tariff: tariffResult.tariff,
       } as SimulationConfigV3,
     };
   }
@@ -87,15 +99,21 @@ export function normalizeSimulationConfig(input: unknown): SimulationConfigV3 {
 }
 
 export function cloneConfigV3(config: SimulationConfigV3): SimulationConfigV3 {
-  const { vehicleModels, ...rest } = config;
+  const { vehicleModels, tariff, ...rest } = config;
   return {
     ...rest,
     vehicleModels: cloneVehicleModels(vehicleModels),
+    tariff: cloneTariffConfig(tariff),
   } as SimulationConfigV3;
 }
 
 export function getScenarioConfigV3(name: string, partial: Partial<SimulationConfig>): SimulationConfigV3 {
   const base = cloneConfigV3(getBaseConfigV3());
-  const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, vehicleModels: _vm, ...scalarOverrides } = partial as any;
-  return { ...base, ...scalarOverrides, scenarioName: name } as SimulationConfigV3;
+  const { flashChargingCurve: _fc, standardChargingCurve: _sc, schemaVersion: _sv, vehicleModels: _vm, tariff, ...scalarOverrides } = partial as any;
+  return {
+    ...base,
+    ...scalarOverrides,
+    tariff: tariff ? cloneTariffConfig(tariff) : base.tariff,
+    scenarioName: name,
+  } as SimulationConfigV3;
 }
