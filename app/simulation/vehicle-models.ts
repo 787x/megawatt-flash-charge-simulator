@@ -16,6 +16,9 @@ export const DEFAULT_STANDARD_CAPACITY_KWH = 76;
 export const CAPACITY_MIN_KWH = 20;
 export const CAPACITY_MAX_KWH = 2000;
 export const MODEL_NAME_MAX_LENGTH = 40;
+export const CURVE_MAX_POWER_KW = 1500;
+export const CURVE_MIN_POINTS = 2;
+export const CURVE_MAX_POINTS = 101;
 
 let idCounter = 0;
 
@@ -295,4 +298,97 @@ export function deleteVehicleModel(models: VehicleModel[], modelId: string): { o
   const check = canDeleteVehicleModel(models, modelId);
   if (!check.ok) return { ok: false, error: check.error! };
   return { ok: true, models: models.filter((m) => m.id !== modelId) };
+}
+
+export type ParseCurveCsvResult =
+  | { ok: true; points: ChargingCurvePoint[] }
+  | { ok: false; error: string };
+
+function parseCsvNumber(raw: string, suffixPattern: RegExp): number {
+  const cleaned = raw.trim().replace(/^["']|["']$/g, "").trim().replace(suffixPattern, "").trim();
+  if (cleaned === "") return Number.NaN;
+  return Number(cleaned);
+}
+
+export function parseChargingCurveCsv(csvText: string): ParseCurveCsvResult {
+  const normalized = csvText.replace(/^\uFEFF/, "");
+  const rawLines = normalized.split(/\r?\n/);
+
+  const parsedEntries: { lineNumber: number; soc: number; powerKw: number }[] = [];
+  let sawFirstDataLine = false;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const lineNumber = i + 1;
+    const trimmed = rawLines[i].trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const cells = trimmed.split(/[,，;\t]/).map((cell) => cell.trim());
+    if (cells.length < 2) {
+      if (!sawFirstDataLine) {
+        sawFirstDataLine = true;
+        continue;
+      }
+      return { ok: false, error: `第 ${lineNumber} 行格式无效：需要至少两列（SOC, 功率kW）` };
+    }
+
+    const soc = parseCsvNumber(cells[0], /%$/i);
+    const powerKw = parseCsvNumber(cells[1], /\s*kw$/i);
+
+    if (!sawFirstDataLine && (!Number.isFinite(soc) || !Number.isFinite(powerKw))) {
+      sawFirstDataLine = true;
+      continue;
+    }
+    sawFirstDataLine = true;
+
+    if (!Number.isFinite(soc)) {
+      return { ok: false, error: `第 ${lineNumber} 行 SOC 数值无效：“${cells[0]}”` };
+    }
+    if (!Number.isFinite(powerKw)) {
+      return { ok: false, error: `第 ${lineNumber} 行功率数值无效：“${cells[1]}”` };
+    }
+    if (soc < 0 || soc > 100) {
+      return { ok: false, error: `第 ${lineNumber} 行 SOC（${soc}）超出 0–100 范围` };
+    }
+    if (powerKw < 0 || powerKw > CURVE_MAX_POWER_KW) {
+      return { ok: false, error: `第 ${lineNumber} 行功率（${powerKw} kW）超出 0–${CURVE_MAX_POWER_KW} kW 范围` };
+    }
+
+    parsedEntries.push({
+      lineNumber,
+      soc: Math.round(soc * 100) / 100,
+      powerKw: Math.round(powerKw * 10) / 10,
+    });
+  }
+
+  if (parsedEntries.length < CURVE_MIN_POINTS) {
+    return { ok: false, error: `充电曲线至少需要 ${CURVE_MIN_POINTS} 个有效控制点（当前 ${parsedEntries.length} 个）` };
+  }
+  if (parsedEntries.length > CURVE_MAX_POINTS) {
+    return { ok: false, error: `充电曲线最多支持 ${CURVE_MAX_POINTS} 个控制点（当前 ${parsedEntries.length} 个）` };
+  }
+
+  const seenSoc = new Map<number, number>();
+  for (const entry of parsedEntries) {
+    const prevLine = seenSoc.get(entry.soc);
+    if (prevLine !== undefined) {
+      return { ok: false, error: `第 ${entry.lineNumber} 行与第 ${prevLine} 行存在重复 SOC（${entry.soc}%）` };
+    }
+    seenSoc.set(entry.soc, entry.lineNumber);
+  }
+
+  const points: ChargingCurvePoint[] = parsedEntries
+    .map(({ soc, powerKw }) => ({ soc, powerKw }))
+    .sort((a, b) => a.soc - b.soc);
+
+  if (!isValidCurve(points)) {
+    return { ok: false, error: "充电曲线校验未通过，请检查 SOC 递增与数值合法性" };
+  }
+
+  return { ok: true, points };
+}
+
+export function serializeChargingCurveCsv(points: ChargingCurvePoint[]): string {
+  const sorted = [...points].sort((a, b) => a.soc - b.soc);
+  const rows = sorted.map((point) => `${point.soc},${point.powerKw}`).join("\n");
+  return `\uFEFFsoc,powerKw\n${rows}\n`;
 }

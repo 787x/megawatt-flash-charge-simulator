@@ -260,8 +260,15 @@ input[type="range"] { width: 100%; height: 3px; accent-color: var(--cyan); }
 .connector-bay + .connector-bay { border-left: 1px solid var(--line-strong); }
 .connector-bay.incompatible, .connector-bay.limited { background: color-mix(in srgb, var(--amber) 4%, transparent); }
 .connector-bay.turnover { background: color-mix(in srgb, var(--blue) 4%, transparent); }
+.connector-bay.faulted { background: color-mix(in srgb, var(--red) 6%, transparent); }
+.connector-bay.faulted .connector-letter { border-color: var(--red); color: var(--red); }
 .connector-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .connector-head > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.connector-head-status { flex: 0 0 auto; gap: 6px; }
+.connector-fault-btn { padding: 2px 7px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--muted); font-size: 10px; line-height: 1.4; white-space: nowrap; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.connector-fault-btn:hover { border-color: var(--red); color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); }
+.connector-fault-btn.restore { border-color: color-mix(in srgb, var(--green) 55%, var(--line)); color: var(--green); }
+.connector-fault-btn.restore:hover { border-color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
 .connector-letter { width: 27px; height: 27px; flex: 0 0 27px; display: grid; place-items: center; border: 1px solid var(--cyan); color: var(--cyan); font: 600 12px Consolas, monospace; }
 .connector-identity { min-width: 0; }
 .connector-identity strong { display: block; font-size: 12px; }
@@ -272,6 +279,8 @@ input[type="range"] { width: 100%; height: 3px; accent-color: var(--cyan); }
 .state-dot.busy::before { background: var(--green); }
 .state-dot.warn { color: var(--amber); }
 .state-dot.warn::before { background: var(--amber); }
+.state-dot.fault { color: var(--red); }
+.state-dot.fault::before { background: var(--red); }
 .connector-power-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 10px; margin-top: 11px; padding: 9px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .connector-power-grid > div + div { padding-left: 10px; border-left: 1px solid var(--line); }
 .connector-power-grid span { display: block; color: var(--muted); font-size: 10px; }
@@ -300,6 +309,7 @@ input[type="range"] { width: 100%; height: 3px; accent-color: var(--cyan); }
 .connector-note { display: flex; align-items: baseline; gap: 6px; min-height: 18px; margin: 0; padding-top: 7px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
 .connector-note strong { font-size: 10px; }
 .connector-note.warning { color: var(--amber); }
+.connector-note.danger { color: var(--red); }
 .pile-context { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 14px; border-top: 1px solid var(--line); color: var(--muted); font: 10px Consolas, "SFMono-Regular", monospace; }
 .vehicle-glyph { width: 54px; height: 78px; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; border: 1px solid color-mix(in srgb, var(--cyan) 55%, var(--line)); border-radius: 2px; padding: 6px 3px; color: var(--text); background: var(--panel-raised); box-shadow: none; }
 .vehicle-glyph.standard { border-color: color-mix(in srgb, var(--blue) 55%, var(--line)); background: var(--panel-raised); }
@@ -455,6 +465,7 @@ tbody tr:hover { background: var(--cyan-soft); }
 .model-select-row > span { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .model-select-row select { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 12px; text-overflow: ellipsis; overflow: hidden; }
 .model-actions-row { display: flex; gap: 6px; }
+.model-curve-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .model-props-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .model-props-row label { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .model-props-row select { padding: 4px 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 11px; }

@@ -259,6 +259,54 @@ export function setStorageEnergy(input: SimulationState, energyKWh: number): Sim
   return state;
 }
 
+export function setConnectorEnabled(
+  input: SimulationState,
+  connectorId: string,
+  enabled: boolean,
+  config: SimulationRuntimeConfig = baseConfig,
+): SimulationState {
+  const state = structuredClone(input);
+  const target = state.piles.flatMap((pile) => pile.connectors).find((item) => item.id === connectorId);
+  if (!target || target.enabled === enabled) return state;
+
+  target.enabled = enabled;
+  if (!enabled) {
+    target.actualPowerKw = 0;
+    target.requestedPowerKw = 0;
+    target.turnoverRemainingSec = 0;
+    const occupiedId = target.currentVehicleId;
+    if (occupiedId) {
+      const vehicle = state.vehicles.find((item) => item.id === occupiedId);
+      target.currentVehicleId = undefined;
+      target.sessionId = undefined;
+      if (vehicle) {
+        vehicle.assignedConnectorId = undefined;
+        vehicle.assignedConnectorRole = undefined;
+        vehicle.assignedPileId = undefined;
+        vehicle.actualPowerKw = 0;
+        vehicle.requestedPowerKw = 0;
+        vehicle.limitReasons = ["none"];
+        if (vehicle.status === "disconnecting") {
+          vehicle.phaseRemainingSec = 3;
+          transition(vehicle, "departing", state.timeSec, `${target.displayName} 故障停用，已完成车辆直接驶离`);
+        } else {
+          vehicle.phaseRemainingSec = 0;
+          vehicle.queuedAtSec = vehicle.queuedAtSec ?? state.timeSec;
+          transition(vehicle, "queued", state.timeSec, `${target.displayName} 故障停用，中断会话并重新排队`);
+          if (!state.queue.includes(vehicle.id)) {
+            state.queue.unshift(vehicle.id);
+          }
+        }
+      }
+    }
+    addEvent(state, "connector_faulted", `${target.displayName} 已手动注入故障并停用`, "warning");
+    return dispatchVehicles(state, config);
+  }
+
+  addEvent(state, "connector_restored", `${target.displayName} 已恢复可用`, "success");
+  return dispatchVehicles(state, config);
+}
+
 function transition(vehicle: Vehicle, status: Vehicle["status"], timeSec: number, note: string) {
   vehicle.status = status;
   vehicle.timeline.push({ timeSec, status, note });
@@ -386,7 +434,7 @@ function progressPhases(state: SimulationState, config: SimulationRuntimeConfig)
         vehicle.phaseRemainingSec = config.handshakeSec;
         transition(vehicle, "connecting", state.timeSec, "插枪并进行通信握手");
       } else if (vehicle.status === "connecting") {
-        vehicle.chargingStartedAtSec = state.timeSec;
+        vehicle.chargingStartedAtSec ??= state.timeSec;
         transition(vehicle, "charging", state.timeSec, "握手完成，开始充电");
         addEvent(state, "charging_started", `${vehicle.id} 开始充电`, "success");
       } else if (vehicle.status === "disconnecting") {
@@ -401,7 +449,7 @@ function progressPhases(state: SimulationState, config: SimulationRuntimeConfig)
   }
   for (const id of [...state.queue]) {
     const vehicle = state.vehicles.find((item) => item.id === id);
-    if (vehicle?.queuedAtSec !== undefined && config.maxAcceptableWaitSec !== null && state.timeSec - vehicle.queuedAtSec > config.maxAcceptableWaitSec) {
+    if (vehicle?.queuedAtSec !== undefined && vehicle.chargingStartedAtSec === undefined && config.maxAcceptableWaitSec !== null && state.timeSec - vehicle.queuedAtSec > config.maxAcceptableWaitSec) {
       transition(vehicle, "abandoned", state.timeSec, "超过最大可接受等待时间，弃队");
       state.queue = state.queue.filter((item) => item !== id);
       addEvent(state, "vehicle_abandoned", `${vehicle.id} 等待超时后弃队`, "warning");
@@ -430,7 +478,7 @@ function allocateCharging(state: SimulationState, config: SimulationRuntimeConfi
     a.policyPowerCapKw = config.universalPolicyCapKw;
     const vehicleA = state.vehicles.find((item) => item.id === a.currentVehicleId && item.status === "charging");
     const vehicleB = state.vehicles.find((item) => item.id === b.currentVehicleId && item.status === "charging");
-    const request = (vehicle: Vehicle | undefined, target: Connector) => vehicle ? Math.min(vehicleRequestedPower(vehicle), target.maxPowerKw, target.policyPowerCapKw ?? Number.POSITIVE_INFINITY) : 0;
+    const request = (vehicle: Vehicle | undefined, target: Connector) => (vehicle && target.enabled) ? Math.min(vehicleRequestedPower(vehicle), target.maxPowerKw, target.policyPowerCapKw ?? Number.POSITIVE_INFINITY) : 0;
     const requestedA = request(vehicleA, a);
     const requestedB = request(vehicleB, b);
     a.requestedPowerKw = requestedA;
@@ -508,7 +556,7 @@ function updateGridEnergyStatistics(state: SimulationState, config: SimulationRu
 function updateIncompatibleIdle(state: SimulationState) {
   const standardWaiting = state.queue.some((id) => state.vehicles.find((vehicle) => vehicle.id === id)?.chargingClass === "standard_dc");
   for (const target of state.piles.flatMap((pile) => pile.connectors)) {
-    if (target.role === "flash_dedicated" && !target.currentVehicleId && standardWaiting) {
+    if (target.enabled && target.role === "flash_dedicated" && !target.currentVehicleId && standardWaiting) {
       target.incompatibleIdleSec += 1;
       if (state.timeSec % 45 === 0) addEvent(state, "dedicated_connector_idle_no_eligible_vehicle", `${target.displayName} 空闲，但队列中的普通车辆不兼容`, "warning");
     }
@@ -664,6 +712,16 @@ export function estimateVehicleWaitTime(vehicleId: string, state: SimulationStat
 
   const allConnectors = state.piles.flatMap((pile) => pile.connectors).filter((target) => target.enabled);
   const compatible = allConnectors.filter((target) => isVehicleEligibleForConnector(vehicle, target));
+  if (compatible.length === 0) {
+    const explanation = vehicle.chargingClass === "standard_dc"
+      ? ["普通车辆仅可使用 A 通用枪，当前 A 通用枪已故障停用，需等待恢复后才能服务。"]
+      : ["当前所有兼容枪口均已故障停用，需等待枪口恢复后才能服务。"];
+    return {
+      expectedWaitSec: config.maxAcceptableWaitSec ?? 24 * 3600,
+      confidence: "low",
+      explanation,
+    };
+  }
   const slots = allConnectors.map((target) => {
     const active = state.vehicles.find((item) => item.id === target.currentVehicleId);
     return {
