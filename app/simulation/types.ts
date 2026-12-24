@@ -144,7 +144,12 @@ export interface StorageState {
   cumulativeDischargeKWh: number;
 }
 
+export const stationPolicies = ["equal_max_min", "proportional_to_request", "dedicated_first_station", "urgency_weighted"] as const;
+export type StationPowerPolicy = typeof stationPolicies[number];
+
 export interface SimulationConfig {
+  pileCount: number;
+  stationPowerPolicy: StationPowerPolicy;
   schemaVersion: 2;
   scenarioName: string;
   gridMaxPowerKw: number;

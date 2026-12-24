@@ -234,3 +234,18 @@ describe("import 不覆盖当前配置（模拟）", () => {
     assert.equal(currentConfig.gridMaxPowerKw, 9999);
   });
 });
+
+it("defaults legacy v2/v3 station settings and round trips new settings", () => {
+  for (const { pileCount, stationPowerPolicy, ...legacy } of [baseConfig, getBaseConfigV3()]) {
+    const parsed = parseSimulationConfig(legacy);
+    assert.ok(parsed.ok);
+    assert.equal(parsed.config.pileCount, 1);
+    assert.equal(parsed.config.stationPowerPolicy, "equal_max_min");
+    const custom = { ...legacy, pileCount: 8, stationPowerPolicy: "urgency_weighted" };
+    const next = parseSimulationConfig(JSON.parse(JSON.stringify(custom)));
+    assert.ok(next.ok);
+    assert.deepEqual(next.config, { ...parsed.config, pileCount: 8, stationPowerPolicy: "urgency_weighted" });
+    for (const count of [0, 9, 1.5, "2"]) assert.ok(!parseSimulationConfig({ ...legacy, pileCount: count }).ok);
+    assert.ok(!parseSimulationConfig({ ...legacy, stationPowerPolicy: "unknown" }).ok);
+  }
+});
