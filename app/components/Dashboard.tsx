@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { TrendCanvas } from "./TrendCanvas";
+import { AnalysisPanel } from "./AnalysisPanel";
 import {
   addManualVehicle,
   createEmptyState,
@@ -29,6 +30,15 @@ import type {
   PowerLimitReason,
 } from "../simulation/types";
 import { normalizeSimulationConfig, cloneConfigV3, getScenarioConfigV3, parseSimulationConfig } from "../simulation/config-persistence";
+import {
+  calculateNetStorageSavingsYuan,
+  createDefaultTariffConfig,
+  getTariffAtTime,
+  storageStrategyLabels,
+  tariffTierLabels,
+  type StorageStrategy,
+  type TouTariffConfig,
+} from "../simulation/tariff";
 import { cloneChargingCurve, DEFAULT_FLASH_MODEL_ID, DEFAULT_STANDARD_MODEL_ID, DEFAULT_FLASH_CAPACITY_KWH, DEFAULT_STANDARD_CAPACITY_KWH, cloneDefaultChargingCurve, createVehicleModel as createVehicleModelHelper, renameVehicleModel as renameVehicleModelHelper, canChangeModelClass, changeModelClass, restoreDefaultCurve as restoreDefaultCurveHelper, isModelNameValid, isModelNameUnique, CAPACITY_MIN_KWH, CAPACITY_MAX_KWH, resolveVehicleModelId, isDefaultVehicleModel, canDeleteVehicleModel, deleteVehicleModel as deleteVehicleModelHelper, parseChargingCurveCsv, serializeChargingCurveCsv } from "../simulation/vehicle-models";
 
 const speedOptions = [1, 5, 10, 30, 60, 120, 300];
@@ -39,6 +49,7 @@ const tabs = [
   { name: "车辆", kind: "live" },
   { name: "事件", kind: "live" },
   { name: "运营结果", kind: "result" },
+  { name: "离线分析", kind: "analysis" },
   { name: "模型 · 车型与曲线", kind: "model" },
   { name: "参考 · 参数来源", kind: "reference" },
 ] as const;
@@ -472,6 +483,27 @@ export function Dashboard() {
   const sourceNote = config.universalPolicyCapKw ? `A 枪启用 ${config.universalPolicyCapKw}kW 案例策略上限` : "A/B 单枪铭牌上限均为 1500kW";
 
   const updateConfig = <K extends keyof SimulationConfigV3>(key: K, value: SimulationConfigV3[K]) => setConfig((current) => ({ ...current, [key]: value }));
+  const tariffConfig = config.tariff ?? createDefaultTariffConfig();
+  const currentTariff = getTariffAtTime(state.timeSec, tariffConfig);
+  const updateTariff = <K extends keyof TouTariffConfig>(key: K, value: TouTariffConfig[K]) =>
+    setConfig((current) => ({
+      ...current,
+      tariff: { ...(current.tariff ?? createDefaultTariffConfig()), [key]: value },
+    }));
+  const deliveredEnergyKWh = state.cumulativeDeliveredEnergyKWh ?? state.vehicles.reduce((sum, vehicle) => sum + vehicle.deliveredEnergyKWh, 0);
+  const gridCostYuan = state.cumulativeGridCostYuan ?? 0;
+  const baselineCostYuan = state.cumulativeBaselineNoStorageCostYuan ?? gridCostYuan;
+  const storageSavingsYuan = calculateNetStorageSavingsYuan(
+    {
+      cumulativeGridCostYuan: gridCostYuan,
+      cumulativeBaselineNoStorageCostYuan: baselineCostYuan,
+      cumulativeChargeKWh: state.storage.cumulativeChargeKWh,
+      cumulativeDischargeKWh: state.storage.cumulativeDischargeKWh,
+      chargeEfficiency: state.storage.chargeEfficiency,
+    },
+    tariffConfig,
+  );
+  const costPerDeliveredKWh = deliveredEnergyKWh > 0.001 ? gridCostYuan / deliveredEnergyKWh : 0;
   const updateMaxAcceptableWait = (value: number | null) => {
     updateConfig("maxAcceptableWaitSec", value);
     setState((current) => ({ ...current, vehicles: current.vehicles.map((vehicle) => ({ ...vehicle, maxAcceptableWaitSec: value })) }));
@@ -778,6 +810,23 @@ export function Dashboard() {
               <ParameterRow label="整桩合计上限" value={config.pileAggregateMaxPowerKw} min={500} max={3000} step={50} unit="kW" onChange={(value) => updateConfig("pileAggregateMaxPowerKw", value)} />
             </div>
           </details>
+          <details className="scene-parameter">
+            <summary><span>04</span>分时电价与储能策略<small>{tariffTierLabels[currentTariff.tier]} {currentTariff.priceYuanPerKWh.toFixed(2)} 元/kWh</small></summary>
+            <div className="detail-body">
+              <label className="select-row">储能电价策略<select value={tariffConfig.storageStrategy} onChange={(event) => updateTariff("storageStrategy", event.target.value as StorageStrategy)}>{Object.entries(storageStrategyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+              <div className="tariff-price-grid">
+                <label><span>谷段</span><input type="number" min={0} max={20} step={0.05} value={tariffConfig.valleyPriceYuanPerKWh} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v <= 20) updateTariff("valleyPriceYuanPerKWh", v); }} /><small>元/kWh</small></label>
+                <label><span>平段</span><input type="number" min={0} max={20} step={0.05} value={tariffConfig.flatPriceYuanPerKWh} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v <= 20) updateTariff("flatPriceYuanPerKWh", v); }} /><small>元/kWh</small></label>
+                <label><span>峰段</span><input type="number" min={0} max={20} step={0.05} value={tariffConfig.peakPriceYuanPerKWh} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v <= 20) updateTariff("peakPriceYuanPerKWh", v); }} /><small>元/kWh</small></label>
+              </div>
+              <div className="tariff-strip" aria-label="24 小时分时电价时段分布">
+                {tariffConfig.hourlyTiers.map((tier, hour) => (
+                  <i key={hour} className={`tier-${tier} ${hour === currentTariff.hour ? "current" : ""}`} title={`${String(hour).padStart(2, "0")}:00 ${tariffTierLabels[tier]}`} />
+                ))}
+              </div>
+              <div className="micro-stats"><span>当前时段<strong>{String(currentTariff.hour).padStart(2, "0")}:00 {tariffTierLabels[currentTariff.tier]}</strong></span><span>累计电费<strong>¥{gridCostYuan.toFixed(1)}</strong></span></div>
+            </div>
+          </details>
 
           <details className="advanced-settings">
             <summary><span>高级</span>模型与调度<small>{policyNames[config.pilePolicy]} · {queuePolicyNames[config.queuePolicy]}</small></summary>
@@ -883,7 +932,8 @@ export function Dashboard() {
           <nav className="tabs" aria-label="数据视图">{tabs.map(({ name, kind }) => <button className={`${tab === name ? "active " : ""}tab-${kind}`} key={name} onClick={() => setTab(name)}>{name}{name === "事件" && state.events.length > 0 && <span>{Math.min(99, state.events.length)}</span>}</button>)}{tab === "车辆" && <button className="export-csv" onClick={exportCsv}>导出车辆 CSV</button>}</nav>
           {tab === "车辆" && <div className="tab-content table-wrap"><table><thead><tr><th>车辆</th><th>车型</th><th>状态</th><th className="table-number">SOC</th><th className="table-number">功率</th><th className="table-number">等待用时</th><th className="table-number">充电用时</th><th className="table-number">预计剩余</th><th>枪口</th><th>限功率原因</th></tr></thead><tbody>{state.vehicles.slice(-50).reverse().map((vehicle) => { const zeroPowerCurtailed = vehicle.status === "charging" && vehicle.requestedPowerKw > 0.001 && vehicle.actualPowerKw <= 0.001; const remaining = vehicle.status === "queued" ? estimateVehicleWaitTime(vehicle.id, state, config).expectedWaitSec : ["moving_to_bay", "connecting", "charging"].includes(vehicle.status) ? estimateRemainingChargeTime(vehicle) : 0; const remainingLabel = vehicle.status === "queued" ? `等待 ${formatDuration(remaining)}` : zeroPowerCurtailed ? "受限暂停" : ["moving_to_bay", "connecting", "charging"].includes(vehicle.status) ? `充电 ${formatDuration(remaining)}` : "—"; const visibleLimitReasons = vehicle.limitReasons.filter((reason) => reason !== "none"); return <tr key={vehicle.id} onClick={() => setSelectedVehicle(vehicle)}><td><strong>{vehicle.id}</strong></td><td className="vehicle-model-cell" title={vehicle.name}><span className="vehicle-model-name">{vehicle.name}</span><small>{vehicle.chargingClass === "flash_capable" ? "闪充" : "普通"}</small></td><td><span className={`table-status ${vehicle.status}`}>{statusNames[vehicle.status]}</span></td><td className="table-number">{vehicle.currentSocPercent.toFixed(1)}% → {vehicle.targetSocPercent}%</td><td className="table-number table-power"><span>{Math.round(vehicle.actualPowerKw).toLocaleString("zh-CN")}</span><small>kW</small></td><td className="table-number">{formatDuration(vehicleWaitDuration(vehicle, state.timeSec))}</td><td className="table-number">{vehicle.chargingStartedAtSec === undefined ? "—" : formatDuration(vehicleChargeDuration(vehicle, state.timeSec))}</td><td className="table-number"><span className="remaining-cell">{remainingLabel}</span></td><td>{vehicle.assignedConnectorId ?? "—"}</td><td>{visibleLimitReasons.length ? visibleLimitReasons.join(" / ") : "—"}</td></tr>; })}</tbody></table></div>}
           {tab === "事件" && <div className="tab-content event-list">{state.events.map((event) => <article key={event.id} className={event.level}><time>T+{formatTime(event.timeSec)}</time><span>{event.message}</span><small title={event.type}>{event.level === "warning" && <b>警告 · </b>}{event.type}</small></article>)}{state.events.length === 0 && <p className="empty-state">仿真事件将在这里记录。</p>}</div>}
-          {tab === "运营结果" && <div className="tab-content analytics-grid"><section className="analytics-group"><h3>吞吐结果</h3><MetricCard label="累计到站" value={`${state.totalArrivals} 辆`} note="包含手动与自动车辆" /><MetricCard label="完成率" value={`${state.totalArrivals ? (completedVehicles.length / state.totalArrivals * 100).toFixed(1) : 0}%`} note="当前仿真窗口" /></section><section className="analytics-group"><h3>枪口分工</h3><MetricCard label="A 服务闪充 / 普通" value={`${statsA.servedFlash} / ${statsA.servedStandard}`} note="按实际会话统计" /><MetricCard label="B 服务闪充" value={`${statsB.servedFlash} 辆`} note="普通车辆始终为 0" /><MetricCard label="双枪同时工作" value={`${state.timeSec ? (sumPile("simultaneousSec") / pileSeconds * 100).toFixed(1) : "0.0"}%`} note="整桩时间占比" /></section><section className="analytics-group"><h3>约束损失</h3><MetricCard label="整桩共享上限受限时间" value={`${state.timeSec ? (sumPile("aggregateLimitedSec") / pileSeconds * 100).toFixed(1) : "0.0"}%`} note={`当前上限 ${config.pileAggregateMaxPowerKw.toLocaleString("zh-CN")} kW · ${formatDuration(sumPile("aggregateLimitedSec"))}`} /><MetricCard label="受限减少电量" value={`${sumPile("curtailedEnergyKWh").toFixed(2)} kWh`} note="相对枪口请求估算" /></section><section className="analytics-group"><h3>储能贡献</h3><MetricCard label="储能累计放电" value={`${state.storage.cumulativeDischargeKWh.toFixed(1)} kWh`} note={`等效循环 ${(state.storage.cumulativeDischargeKWh / state.storage.capacityKWh).toFixed(3)}`} /></section></div>}
+          {tab === "运营结果" && <div className="tab-content analytics-grid"><section className="analytics-group"><h3>吞吐结果</h3><MetricCard label="累计到站" value={`${state.totalArrivals} 辆`} note="包含手动与自动车辆" /><MetricCard label="完成率" value={`${state.totalArrivals ? (completedVehicles.length / state.totalArrivals * 100).toFixed(1) : 0}%`} note="当前仿真窗口" /></section><section className="analytics-group"><h3>枪口分工</h3><MetricCard label="A 服务闪充 / 普通" value={`${statsA.servedFlash} / ${statsA.servedStandard}`} note="按实际会话统计" /><MetricCard label="B 服务闪充" value={`${statsB.servedFlash} 辆`} note="普通车辆始终为 0" /><MetricCard label="双枪同时工作" value={`${state.timeSec ? (sumPile("simultaneousSec") / pileSeconds * 100).toFixed(1) : "0.0"}%`} note="整桩时间占比" /></section><section className="analytics-group"><h3>约束损失</h3><MetricCard label="整桩共享上限受限时间" value={`${state.timeSec ? (sumPile("aggregateLimitedSec") / pileSeconds * 100).toFixed(1) : "0.0"}%`} note={`当前上限 ${config.pileAggregateMaxPowerKw.toLocaleString("zh-CN")} kW · ${formatDuration(sumPile("aggregateLimitedSec"))}`} /><MetricCard label="受限减少电量" value={`${sumPile("curtailedEnergyKWh").toFixed(2)} kWh`} note="相对枪口请求估算" /></section><section className="analytics-group"><h3>储能与经济性</h3><MetricCard label="储能累计放电" value={`${state.storage.cumulativeDischargeKWh.toFixed(1)} kWh`} note={`等效循环 ${(state.storage.cumulativeDischargeKWh / state.storage.capacityKWh).toFixed(3)}`} /><MetricCard label="累计购电成本" value={`¥${gridCostYuan.toFixed(1)}`} note={`度电 ${costPerDeliveredKWh.toFixed(2)} 元/kWh · 现${tariffTierLabels[currentTariff.tier]}`} /><MetricCard label="储能净节省电费" value={`¥${storageSavingsYuan.toFixed(1)}`} note={`${storageStrategyLabels[tariffConfig.storageStrategy]} · 按谷价折算余量`} accent={storageSavingsYuan > 0.1 ? "green" : undefined} /></section></div>}
+          {tab === "离线分析" && <AnalysisPanel config={config} onToast={setToast} />}
           {tab === "模型 · 车型与曲线" && selectedVehicleModel && <div className="tab-content curve-editor">
             <div className="curve-head">
               <div className="model-toolbar">

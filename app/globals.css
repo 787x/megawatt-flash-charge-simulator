@@ -643,3 +643,311 @@ tbody tr:hover { background: var(--cyan-soft); }
 .pile-tile b { margin-left: auto; font-weight: 500; }
 .pile-tile strong { color: var(--cyan); }
 .pile-back { color: var(--cyan); font-size: 13px; padding: 10px 14px 0; }
+
+
+/* TOU Tariff & Offline Analysis (PR #4) */
+.tariff-price-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.tariff-price-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tariff-price-grid input {
+  width: 100%;
+  padding: 4px 6px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.tariff-price-grid small {
+  color: var(--faint);
+  font-size: 10px;
+}
+.tariff-strip {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  height: 10px;
+  margin-top: 2px;
+}
+.tariff-strip i {
+  display: block;
+  border-radius: 2px;
+  opacity: 0.72;
+}
+.tariff-strip i.tier-valley { background: var(--green); }
+.tariff-strip i.tier-flat { background: var(--blue); }
+.tariff-strip i.tier-peak { background: var(--amber); }
+.tariff-strip i.current {
+  opacity: 1;
+  outline: 1.5px solid var(--text);
+  outline-offset: 1px;
+}
+
+.analysis-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.analysis-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.analysis-mode-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.analysis-mode-switch button {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg-soft);
+}
+.analysis-mode-switch button.active {
+  color: var(--text);
+  background: var(--panel-raised);
+  box-shadow: inset 0 -2px 0 var(--cyan);
+}
+.analysis-run-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.analysis-run-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.analysis-run-controls select {
+  padding: 5px 8px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12px;
+}
+.analysis-progress {
+  position: relative;
+  height: 24px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+}
+.analysis-progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--cyan-soft);
+  border-right: 2px solid var(--cyan);
+  transition: width 120ms linear;
+}
+.analysis-progress span {
+  position: relative;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.analysis-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ab-setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 10px;
+}
+.ab-card {
+  padding: 10px 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ab-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.ab-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.ab-preset-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ab-preset-select select {
+  padding: 3px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 11px;
+}
+.ab-b-controls,
+.sweep-setup-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+}
+.ab-b-controls label,
+.sweep-setup-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ab-b-controls select,
+.ab-b-controls input[type="number"],
+.sweep-setup-row select,
+.sweep-setup-row input[type="number"] {
+  padding: 5px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ab-b-controls .ab-check {
+  flex-direction: row;
+  align-items: center;
+  align-self: end;
+  padding-bottom: 6px;
+  color: var(--text);
+}
+.analysis-results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.analysis-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.analysis-result-head h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.analysis-result-head small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.delta-good { color: var(--green); font-weight: 600; }
+.delta-bad { color: var(--red); font-weight: 600; }
+.delta-neutral { color: var(--muted); }
+.analysis-chart-block {
+  padding: 10px 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.analysis-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.chart-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 1px;
+}
+.chart-metric-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.chart-metric-switch button {
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel);
+}
+.chart-metric-switch button.active {
+  color: var(--text);
+  background: var(--cyan-soft);
+}
+.analysis-chart {
+  width: 100%;
+  height: auto;
+  max-height: 240px;
+  display: block;
+}
+.chart-grid-line {
+  stroke: var(--chart-grid);
+  stroke-width: 1;
+}
+.chart-axis-text {
+  fill: var(--chart-axis);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.tipping-row td {
+  background: rgba(217, 101, 101, 0.08);
+}
+.tipping-tag {
+  margin-left: 6px;
+  padding: 1px 5px;
+  font-size: 10px;
+  border: 1px solid var(--red);
+  color: var(--red);
+  border-radius: 3px;
+}
+@media (max-width: 900px) {
+  .ab-setup-grid {
+    grid-template-columns: 1fr;
+  }
+}
