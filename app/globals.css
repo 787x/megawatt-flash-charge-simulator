@@ -503,7 +503,8 @@ tbody tr:hover { background: var(--cyan-soft); }
 .confirm-modal > p { color: var(--muted); font-size: 11px; line-height: 1.6; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .danger-button { border-color: var(--red) !important; color: var(--red); }
-.vehicle-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 70; width: min(390px, 100%); overflow: auto; padding: 24px; border-left: 1px solid var(--line-strong); background: var(--panel); box-shadow: -25px 0 70px rgba(0,0,0,.35); animation: drawer-in .25s ease-out; }
+.drawer-backdrop { position: fixed; top: var(--topbar-height, 68px); right: 0; bottom: 0; left: 0; z-index: 25; background: rgba(3, 8, 11, .38); }
+.vehicle-drawer { position: fixed; top: var(--topbar-height, 68px); right: 0; bottom: 0; z-index: 26; width: min(390px, 100%); overflow: auto; padding: 24px; border-left: 1px solid var(--line-strong); background: var(--panel); box-shadow: -25px 0 70px rgba(0,0,0,.35); animation: drawer-in .25s ease-out; }
 @keyframes drawer-in { from { transform: translateX(30px); opacity: 0; } }
 .drawer-subtitle { color: var(--muted); font-size: 11px; }
 .drawer-soc { padding: 13px; border: 1px solid var(--line); background: var(--bg-soft); }
@@ -562,13 +563,25 @@ tbody tr:hover { background: var(--cyan-soft); }
   .analytics-grid { grid-template-columns: repeat(2, 1fr); }
   .curve-editor, .sources, .chart-content { grid-template-columns: 1fr; }
   .trend-wrap { border-left: 0; padding-left: 0; }
+  .drawer-backdrop { top: 0; z-index: 69; }
+  .vehicle-drawer { top: 0; z-index: 70; }
 }
 
 @media (max-width: 560px) {
   .model-disclaimer { text-align: left; line-height: 1.45; }
-  .brand-block h1 { white-space: normal; }
-  .topbar button, .topbar select { min-height: 40px; }
-  .scenario-select { width: 100%; }
+  .topbar { min-height: 0; padding: 8px 10px; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand utility" "scenario status" "transport transport" "actions actions"; gap: 6px 8px; align-items: center; }
+  .product-context { display: contents; }
+  .brand-block { grid-area: brand; }
+  .brand-block h1 { font-size: 15px; line-height: 1.2; white-space: nowrap; }
+  .utility-actions { grid-area: utility; padding-left: 0; border-left: 0; justify-content: flex-end; }
+  .scenario-select { grid-area: scenario; width: 100%; }
+  .simulation-status { grid-area: status; border: 0; padding: 0; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }
+  .clock-block { min-width: 0; }
+  .clock-block span { display: none; }
+  .clock-block strong { margin-top: 0; font-size: 13px; }
+  .transport-controls { grid-area: transport; display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 6px; }
+  .scenario-actions { grid-area: actions; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; padding-left: 0; border-left: 0; }
+  .topbar button, .topbar select { min-height: 34px; padding: 5px 8px; }
   .scenario-select select { max-width: none; flex: 1; }
   .energy-summary { grid-template-columns: 145px 62px 145px 62px 145px; overflow-x: auto; }
   .bay-grid { grid-template-columns: 1fr; }
@@ -580,7 +593,10 @@ tbody tr:hover { background: var(--cyan-soft); }
   .metric-card { min-height: 84px; padding: 8px; }
   .metric-card > strong { font-size: 14px; }
   .analytics-grid { grid-template-columns: 1fr 1fr; }
-  .tabs .export-csv { margin-left: 0; }
+  .tabs { min-height: 0; flex-wrap: wrap; overflow-x: visible; border-bottom: 0; }
+  .tabs button { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .tabs .tab-result, .tabs .tab-model, .tabs .tab-reference { border-left: 0; }
+  .tabs .export-csv { margin-left: auto; border-right: 0; }
   .tab-content { padding: 10px; }
   .vehicle-type-picker, .form-grid { grid-template-columns: 1fr; }
   .trend-kpis { grid-template-columns: 1fr 1fr; }
