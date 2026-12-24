@@ -317,6 +317,9 @@ export function createForecastWorkerClient(): ForecastWorkerClient {
         worker.terminate();
         worker = null;
       }
+      for (const [, entry] of pending) {
+        entry.reject(new Error("FORECAST_DISPOSED"));
+      }
       pending.clear();
     },
   };

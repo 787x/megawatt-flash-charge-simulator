@@ -47,11 +47,12 @@
   - `forecastStationWaitTimes` / `estimateVehicleWaitTimeHighPrecision`：全站与单车预测入口。
 
 ### 3. Web Worker 与驾驶舱 UI（`analysis.worker.ts`、`analysis-client.ts`、`Dashboard.tsx`、`globals.css`）
-- `analysis.worker.ts` 新增 `run_forecast` 请求处理；`analysis-client.ts` 新增持久化 `createForecastWorkerClient`。
+- `analysis.worker.ts` 新增 `run_forecast` 请求处理；`analysis-client.ts` 新增持久化 `createForecastWorkerClient`，并在 `dispose()` 时主动 reject 所有挂起中的请求以避免调用方 Promise 悬空。
 - `Dashboard.tsx`：
-  - 左侧「高级 → 模型与调度 → 预测引擎」新增「预测模式」切换与「蒙特卡洛样本数」滑块/数值输入，并展示回放引擎与实时计算耗时；
+  - 左侧「高级 → 模型与调度 → 预测引擎」新增「预测模式」切换与「蒙特卡洛样本数」滑块/数值输入（有效范围与持久化校验统一为 `1–500`），并展示回放引擎与实时计算耗时；
+  - 使用组件级生命周期与会话纪元（epoch / runId）控制 Worker 请求合并：播放或连续调参期间在途预测不会因状态刷新丢失最新待执行任务，同时在关闭高精度模式、重置仿真或切换预设场景时立即清空并失效旧预测缓存，避免跨场景复用车辆 ID 时展示过期预测；
   - 等候队列区展示高精度模式标识与「蒙特卡洛前向风险」摘要行；
-  - 车位卡、等候队列、桌面/移动车辆表统一消费共享全站预测结果；
+  - 车位卡、等候队列、桌面/移动车辆表统一消费共享全站预测结果；当排队车辆在高精度模式下的超时弃队概率 ≥ 50% 时，队列与车辆列表明确标示「弃队风险 XX%」，详情抽屉同步标注「高弃队风险」，避免将预期离队时长误读为等待接驳时长；
   - 车辆详情抽屉新增「等待分位 P10/P50/P90」、「接驳 / 弃队概率」与蒙特卡洛回放说明。
 
 ### 4. 验证与测试（`prediction.test.ts`、`package.json`）

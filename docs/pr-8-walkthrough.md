@@ -33,6 +33,16 @@
 
 ![移动端控制视图中的预测引擎配置](screenshots/pr-8-mobile-controls.png)
 
+## Review 修复补充
+
+针对 PR #8 代码审查中发现的问题，已补充以下修复并保留全部文档与实测截图：
+
+- **修复 Worker 请求合并挂起问题**：`Dashboard.tsx` 改用组件级挂载状态、会话纪元（epoch）与请求序号（runId）管理 `drain()` 队列，解决在途预测期间发生 `state`/`config` 更新导致结果被丢弃且待执行请求永远不被调度的问题。
+- **修复跨场景/重置缓存污染**：关闭高精度模式、重置仿真或切换预设场景时立即清空 `stationForecast` 并递增纪元，防止复用车辆 ID 短暂展示上一局的过期预测。
+- **优化高弃队风险语义展示**：当高精度预测中排队车辆弃队概率 ≥ 50% 时，队列卡片、桌面/移动车辆表统一展示「弃队风险 XX%」（警示色），车辆详情抽屉同步标注「（高弃队风险）」。
+- **清理 Worker `dispose()` 挂起 Promise**：`createForecastWorkerClient().dispose()` 在清空队列前主动 reject 所有未完成的 Promise。
+- **对齐样本数范围**：UI「蒙特卡洛样本数」控件范围对齐持久化校验范围 `1–500`（步长 `1`）。
+
 ## 验证记录
 
 - **类型检查与代码规范**：`npm run typecheck` 通过；`npm run lint` 0 errors。
