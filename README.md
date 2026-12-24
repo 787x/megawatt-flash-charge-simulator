@@ -48,7 +48,46 @@ npm run typecheck
 npm run test
 npm run build
 npm run test:e2e
+npm run build:static
+npm run test:static
 ```
+
+## 部署方式
+
+本项目共用同一套前端业务代码（`app/`）与静态资源（`public/`），通过不同入口和构建配置适配以下部署平台：
+
+### 1. GitHub Pages（推荐公开访问）
+
+- **在线地址**：https://787x.github.io/megawatt-flash-charge-simulator/
+- **自动部署**：仓库已配置 `.github/workflows/deploy-pages.yml`。每次推送到 `main` 分支（或在 Actions 页面手动触发 `Deploy to GitHub Pages`）时，工作流会自动读取 `actions/configure-pages` 提供的 `base_path`，通过 `STATIC_BASE` 执行 `npm run build:static` 与 `npm run test:static`，并将 `dist-static/` 发布至 GitHub Pages。
+- **仓库设置要求**：在 GitHub 仓库 `Settings → Pages → Build and deployment → Source` 中选择 **GitHub Actions**。
+
+### 2. 通用静态托管（Nginx / Caddy / Cloudflare Pages / Vercel / OSS 等）
+
+纯静态构建入口为 `static-entry/`，配置文件为 `vite.static.config.ts`，输出目录为 `dist-static/`：
+
+```bash
+# 默认使用相对路径 base="./"，同一份 dist-static/ 可直接部署在根路径（/）或任意子路径（如 /sim/）
+npm run build:static
+npm run test:static
+
+# 如需显式指定固定根路径或子路径（例如用于特定 CDN 或社交卡片元标签）
+STATIC_BASE=/ npm run build:static
+STATIC_BASE=/megawatt-flash-charge-simulator/ npm run build:static
+```
+
+将 `dist-static/` 上传至任意静态文件服务器或对象存储即可运行，不依赖 Node.js 后端、GitHub Pages 或 ChatGPT Sites 运行时（离线分析 Web Worker 也会随静态资源自动打包并按当前路径加载）。
+
+### 3. ChatGPT Sites / Cloudflare Worker（原 SSR 兼容方式）
+
+保留原有 `vinext` + `@cloudflare/vite-plugin` + `build/sites-vite-plugin.ts` 构建与运行入口：
+
+```bash
+npm run build
+npm run start
+```
+
+如需检查服务端渲染兼容性，可运行 `npm run test:e2e`。`.openai/` 本地配置目录继续由 `.gitignore` 忽略，不受静态与 GitHub Pages 部署影响。
 
 ## 车辆兼容模型
 
@@ -130,7 +169,9 @@ app/
   globals.css       主题和响应式布局
   layout.tsx        元数据
   page.tsx          页面入口
-tests/              构建后 HTML 冒烟测试
+static-entry/       纯静态与 GitHub Pages 入口（index.html / main.tsx）
+.github/workflows/  CI 检查与 GitHub Pages 自动部署工作流
+tests/              SSR 与纯静态构建冒烟测试
 public/og.png       社交预览卡
 ```
 

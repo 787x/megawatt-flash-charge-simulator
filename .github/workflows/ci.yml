@@ -89,3 +89,10 @@ jobs:
 
       - name: Run static build smoke test
         run: npm run test:static
+
+      - name: Build and verify subpath static bundle
+        env:
+          STATIC_BASE: /megawatt-flash-charge-simulator/
+        run: |
+          npm run build:static
+          npm run test:static
