@@ -129,7 +129,7 @@ describe("getBaseConfigV3", () => {
   });
 
   it("不包含旧曲线字段", () => {
-    const config = getBaseConfigV3() as any;
+    const config = getBaseConfigV3() as unknown as Record<string, unknown>;
     assert.equal(config.flashChargingCurve, undefined);
     assert.equal(config.standardChargingCurve, undefined);
   });
