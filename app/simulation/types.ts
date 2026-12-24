@@ -150,6 +150,9 @@ export interface StorageState {
 export const stationPolicies = ["equal_max_min", "proportional_to_request", "dedicated_first_station", "urgency_weighted"] as const;
 export type StationPowerPolicy = typeof stationPolicies[number];
 
+export const predictionModes = ["standard", "high_precision"] as const;
+export type PredictionMode = typeof predictionModes[number];
+
 export interface SimulationConfig {
   pileCount: number;
   stationPowerPolicy: StationPowerPolicy;
@@ -181,6 +184,8 @@ export interface SimulationConfig {
   turnoverSec: number;
   historySampleSec: number;
   tariff?: TouTariffConfig;
+  predictionMode?: PredictionMode;
+  predictionSampleCount?: number;
 }
 
 export interface SimulationConfigV3 extends Omit<SimulationConfig, "schemaVersion" | "flashChargingCurve" | "standardChargingCurve"> {
@@ -257,11 +262,46 @@ export interface SimulationState {
   invariantErrors: string[];
 }
 
+export interface WaitEstimateQuantiles {
+  p10Sec: number;
+  p50Sec: number;
+  p90Sec: number;
+}
+
 export interface WaitEstimate {
   expectedWaitSec: number;
   likelyConnectorId?: string;
   confidence: "high" | "medium" | "low";
   explanation: string[];
+  mode?: PredictionMode;
+  sampleCount?: number;
+  quantiles?: WaitEstimateQuantiles;
+  abandonProbability?: number;
+  servedProbability?: number;
+  expectedRemainingChargeSec?: number;
+  remainingChargeQuantiles?: WaitEstimateQuantiles;
+  seed?: number;
+}
+
+export interface StationForecastMetrics {
+  expectedPeakQueueLength: number;
+  p90PeakQueueLength: number;
+  expectedMinStorageSocPercent: number;
+  p10MinStorageSocPercent: number;
+  storageDepletionProbability: number;
+  abandonEventProbability: number;
+  powerCurtailmentProbability: number;
+}
+
+export interface StationForecast {
+  mode: PredictionMode;
+  baseTimeSec: number;
+  sampleCount: number;
+  seed: number;
+  horizonSec: number;
+  computeTimeMs: number;
+  vehicles: Record<string, WaitEstimate>;
+  stationMetrics?: StationForecastMetrics;
 }
 
 export interface AllocationResult {

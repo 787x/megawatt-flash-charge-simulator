@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { TrendCanvas } from "./TrendCanvas";
 import { AnalysisPanel } from "./AnalysisPanel";
+import { createForecastWorkerClient, type ForecastWorkerClient } from "./analysis-client";
 import {
   addManualVehicle,
   createEmptyState,
   createInitialState,
   estimateRemainingChargeTime,
-  estimateVehicleWaitTime,
+  estimateVehicleWaitTimeStandard,
   getEffectiveGridLimit,
   getGridAvailableCapacityUtilizationPercent,
   getGridRatedCapacityUtilizationPercent,
@@ -21,15 +22,25 @@ import { baseConfig, flashCurve, scenarioPresets, standardCurve } from "../simul
 import type {
   ChargingCurvePoint,
   Connector,
+  PredictionMode,
   SimulationConfig,
   SimulationConfigV3,
   SimulationState,
+  StationForecast,
   Vehicle,
   VehicleChargingClass,
   VehicleModel,
   PowerLimitReason,
+  WaitEstimate,
 } from "../simulation/types";
-import { normalizeSimulationConfig, cloneConfigV3, getScenarioConfigV3, parseSimulationConfig } from "../simulation/config-persistence";
+import {
+  MAX_PREDICTION_SAMPLE_COUNT,
+  MIN_PREDICTION_SAMPLE_COUNT,
+  normalizeSimulationConfig,
+  cloneConfigV3,
+  getScenarioConfigV3,
+  parseSimulationConfig,
+} from "../simulation/config-persistence";
 import {
   calculateNetStorageSavingsYuan,
   createDefaultTariffConfig,
@@ -97,6 +108,11 @@ const queuePolicyNames: Record<SimulationConfig["queuePolicy"], string> = {
   weighted_wait_time: "加权等待时间",
 };
 
+const predictionModeNames: Record<PredictionMode, string> = {
+  standard: "标准预测（快速近似）",
+  high_precision: "高精度预测（蒙特卡洛回放）",
+};
+
 const limitReasonNames: Record<PowerLimitReason, string> = {
   none: "无",
   vehicle_curve: "车辆充电曲线",
@@ -130,6 +146,21 @@ function formatTime(seconds: number) {
 function formatDuration(seconds: number) {
   if (seconds < 60) return `${Math.round(seconds)} 秒`;
   return `${Math.floor(seconds / 60)} 分 ${Math.round(seconds % 60)} 秒`;
+}
+
+function isHighAbandonRisk(estimate: WaitEstimate): boolean {
+  return estimate.mode === "high_precision" && (estimate.abandonProbability ?? 0) >= 0.5;
+}
+
+function formatQueuedEstimate(estimate: WaitEstimate, style: "compact" | "table" | "mobile"): string {
+  if (isHighAbandonRisk(estimate)) {
+    const pct = Math.round((estimate.abandonProbability ?? 0) * 100);
+    if (style === "table") return `弃队风险 ${pct}%`;
+    return `弃队风险 ${pct}%`;
+  }
+  if (style === "compact") return `约 ${formatDuration(estimate.expectedWaitSec)}`;
+  if (style === "table") return `等待 ${formatDuration(estimate.expectedWaitSec)}`;
+  return formatDuration(estimate.expectedWaitSec);
 }
 
 function vehicleWaitDuration(vehicle: Vehicle, timeSec: number) {
@@ -167,7 +198,7 @@ function VehicleGlyph({ vehicle, compact = false, onClick }: { vehicle: Vehicle;
   );
 }
 
-function ConnectorBay({ connector, state, config, onVehicle, onToggleEnabled }: { connector: Connector; state: SimulationState; config: SimulationConfigV3; onVehicle: (vehicle: Vehicle) => void; onToggleEnabled: (connectorId: string, enabled: boolean) => void }) {
+function ConnectorBay({ connector, state, config, forecast, onVehicle, onToggleEnabled }: { connector: Connector; state: SimulationState; config: SimulationConfigV3; forecast: StationForecast | null; onVehicle: (vehicle: Vehicle) => void; onToggleEnabled: (connectorId: string, enabled: boolean) => void }) {
   const isFaulted = !connector.enabled;
   const vehicle = state.vehicles.find((item) => item.id === connector.currentVehicleId);
   const isTurnover = !isFaulted && !vehicle && connector.turnoverRemainingSec > 0;
@@ -176,7 +207,8 @@ function ConnectorBay({ connector, state, config, onVehicle, onToggleEnabled }: 
   const isIncompatibleIdle = !isFaulted && connector.role === "flash_dedicated" && !vehicle && !isTurnover && standardWaiting > 0 && flashWaiting === 0;
   const isLimited = !isFaulted && connector.requestedPowerKw > connector.actualPowerKw + 0.001;
   const isZeroPowerCurtailed = Boolean(vehicle && vehicle.status === "charging" && vehicle.requestedPowerKw > 0.001 && vehicle.actualPowerKw <= 0.001);
-  const remainingChargeSec = vehicle ? estimateRemainingChargeTime(vehicle) : 0;
+  const forecastRemaining = vehicle ? forecast?.vehicles[vehicle.id]?.expectedRemainingChargeSec : undefined;
+  const remainingChargeSec = vehicle ? (forecastRemaining ?? estimateRemainingChargeTime(vehicle)) : 0;
   const limitLabels = vehicle?.limitReasons.filter((reason) => reason !== "none").map((reason) => limitReasonNames[reason]) ?? [];
   const roleName = connector.role === "universal" ? "通用枪" : "闪充专用枪";
   const eligibility = connector.role === "universal" ? "闪充兼容 / 普通直流" : "仅闪充兼容车辆";
@@ -297,7 +329,7 @@ function MetricCard({ label, value, note, accent }: { label: string; value: stri
   );
 }
 
-function MobileVehicleList({ state, config, onVehicle }: { state: SimulationState; config: SimulationConfigV3; onVehicle: (vehicle: Vehicle) => void }) {
+function MobileVehicleList({ state, getWaitEstimate, getRemainingChargeSec, onVehicle }: { state: SimulationState; getWaitEstimate: (vehicleId: string) => WaitEstimate; getRemainingChargeSec: (vehicle: Vehicle) => number; onVehicle: (vehicle: Vehicle) => void }) {
   const vehicles = state.vehicles.slice(-50).reverse();
   if (vehicles.length === 0) return <p className="mobile-analysis-empty">暂无车辆数据</p>;
   return (
@@ -306,7 +338,8 @@ function MobileVehicleList({ state, config, onVehicle }: { state: SimulationStat
         const isQueued = vehicle.status === "queued";
         const isActive = ["moving_to_bay", "connecting", "charging"].includes(vehicle.status);
         const zeroPowerCurtailed = vehicle.status === "charging" && vehicle.requestedPowerKw > 0.001 && vehicle.actualPowerKw <= 0.001;
-        const remaining = isQueued ? estimateVehicleWaitTime(vehicle.id, state, config).expectedWaitSec : isActive ? estimateRemainingChargeTime(vehicle) : 0;
+        const queuedEstimate = isQueued ? getWaitEstimate(vehicle.id) : null;
+        const remaining = isActive ? getRemainingChargeSec(vehicle) : 0;
         const connectorLabel = vehicle.assignedConnectorId ?? (vehicle.chargingClass === "flash_capable" ? "A / B" : "仅 A");
         return (
           <button type="button" className="mobile-vehicle-row" key={vehicle.id} onClick={() => onVehicle(vehicle)} title={`${vehicle.id} · ${vehicle.name}`}>
@@ -315,7 +348,7 @@ function MobileVehicleList({ state, config, onVehicle }: { state: SimulationStat
             <span className="mobile-vehicle-readings">
               <span><small>SOC</small><strong>{vehicle.currentSocPercent.toFixed(1)}%</strong></span>
               <span><small>{isQueued ? "已等待" : "当前功率"}</small><strong>{isQueued ? formatDuration(vehicleWaitDuration(vehicle, state.timeSec)) : `${Math.round(vehicle.actualPowerKw).toLocaleString("zh-CN")} kW`}</strong></span>
-              <span><small>{isQueued ? "预计等待" : isActive ? "预计剩余" : "已充电量"}</small><strong>{zeroPowerCurtailed ? "受限暂停" : remaining > 0 ? formatDuration(remaining) : `${vehicle.deliveredEnergyKWh.toFixed(1)} kWh`}</strong></span>
+              <span><small>{isQueued ? "预计等待" : isActive ? "预计剩余" : "已充电量"}</small><strong className={queuedEstimate && isHighAbandonRisk(queuedEstimate) ? "warning-text" : undefined}>{zeroPowerCurtailed ? "受限暂停" : queuedEstimate ? formatQueuedEstimate(queuedEstimate, "mobile") : remaining > 0 ? formatDuration(remaining) : `${vehicle.deliveredEnergyKWh.toFixed(1)} kWh`}</strong></span>
             </span>
           </button>
         );
@@ -377,6 +410,7 @@ export function Dashboard() {
   const [queuePreviewLimit, setQueuePreviewLimit] = useState(minimumQueuePreview);
   const [stationCollapsedHeight, setStationCollapsedHeight] = useState(0);
   const [topbarHeight, setTopbarHeight] = useState(68);
+  const [stationForecast, setStationForecast] = useState<StationForecast | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const curveImportRef = useRef<HTMLInputElement>(null);
   const queueListRef = useRef<HTMLDivElement>(null);
@@ -384,6 +418,82 @@ export function Dashboard() {
   const topbarRef = useRef<HTMLElement>(null);
   const dialogTriggerRef = useRef<HTMLElement | null>(null);
   const previousDialogRef = useRef<string | null>(null);
+  const forecastClientRef = useRef<ForecastWorkerClient | null>(null);
+  const forecastInFlightRef = useRef(false);
+  const forecastPendingRef = useRef<{ state: SimulationState; config: SimulationConfigV3 } | null>(null);
+  const forecastMountedRef = useRef(true);
+  const forecastActiveRef = useRef(false);
+  const forecastEpochRef = useRef(0);
+  const forecastRunIdRef = useRef(0);
+  const isHighPrecisionPrediction = config.predictionMode === "high_precision";
+  const activeStationForecast = isHighPrecisionPrediction ? stationForecast : null;
+
+  const invalidateForecastSession = () => {
+    forecastEpochRef.current += 1;
+    forecastPendingRef.current = null;
+    setStationForecast(null);
+  };
+
+  useEffect(() => {
+    forecastMountedRef.current = true;
+    return () => {
+      forecastMountedRef.current = false;
+      forecastActiveRef.current = false;
+      forecastEpochRef.current += 1;
+      forecastRunIdRef.current += 1;
+      forecastPendingRef.current = null;
+      forecastInFlightRef.current = false;
+      forecastClientRef.current?.dispose();
+      forecastClientRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    forecastActiveRef.current = isHighPrecisionPrediction;
+    if (!isHighPrecisionPrediction) {
+      forecastEpochRef.current += 1;
+      forecastRunIdRef.current += 1;
+      forecastPendingRef.current = null;
+      forecastInFlightRef.current = false;
+      forecastClientRef.current?.dispose();
+      forecastClientRef.current = null;
+      return;
+    }
+
+    const drain = () => {
+      if (!forecastMountedRef.current || !forecastActiveRef.current || forecastInFlightRef.current) return;
+      const next = forecastPendingRef.current;
+      if (!next) return;
+      forecastPendingRef.current = null;
+      if (!forecastClientRef.current) {
+        forecastClientRef.current = createForecastWorkerClient();
+      }
+      const epoch = forecastEpochRef.current;
+      const runId = ++forecastRunIdRef.current;
+      forecastInFlightRef.current = true;
+      void forecastClientRef.current
+        .runForecast(next.state, next.config)
+        .then((result) => {
+          if (forecastMountedRef.current && forecastActiveRef.current && forecastEpochRef.current === epoch) {
+            setStationForecast(result);
+          }
+        })
+        .catch(() => {
+          // Ignore stale or disposed worker errors; standard fallback remains active.
+        })
+        .finally(() => {
+          if (forecastRunIdRef.current === runId) {
+            forecastInFlightRef.current = false;
+          }
+          if (forecastMountedRef.current && forecastActiveRef.current && forecastPendingRef.current) {
+            drain();
+          }
+        });
+    };
+
+    forecastPendingRef.current = { state, config };
+    drain();
+  }, [isHighPrecisionPrediction, state, config]);
 
   const activeDialog = showAdd ? "add-vehicle" : selectedVehicle ? "vehicle-drawer" : showHelp ? "help" : showReset ? "reset" : showNewModel ? "new-model" : showRenameModel ? "rename-model" : showDeleteModel ? "delete-model" : null;
 
@@ -604,7 +714,12 @@ export function Dashboard() {
   const hiddenQueueCount = Math.max(0, state.queue.length - queuePreviewLimit);
   const sourceNote = config.universalPolicyCapKw ? `A 枪启用 ${config.universalPolicyCapKw}kW 案例策略上限` : "A/B 单枪铭牌上限均为 1500kW";
 
-  const updateConfig = <K extends keyof SimulationConfigV3>(key: K, value: SimulationConfigV3[K]) => setConfig((current) => ({ ...current, [key]: value }));
+  const updateConfig = <K extends keyof SimulationConfigV3>(key: K, value: SimulationConfigV3[K]) => {
+    if (key === "predictionMode" && value !== "high_precision") {
+      invalidateForecastSession();
+    }
+    setConfig((current) => ({ ...current, [key]: value }));
+  };
   const tariffConfig = config.tariff ?? createDefaultTariffConfig();
   const currentTariff = getTariffAtTime(state.timeSec, tariffConfig);
   const updateTariff = <K extends keyof TouTariffConfig>(key: K, value: TouTariffConfig[K]) =>
@@ -662,6 +777,7 @@ export function Dashboard() {
   };
 
   const reset = (nextConfig = config) => {
+    invalidateForecastSession();
     setDetailId(null);
     setPendingCount(null);
     setState(createEmptyState(nextConfig));
@@ -671,6 +787,7 @@ export function Dashboard() {
   };
 
   const selectScenario = (name: string) => {
+    invalidateForecastSession();
     setDetailId(null);
     const next = { ...getScenarioConfigV3(name, scenarioPresets[name]), pileCount: config.pileCount, stationPowerPolicy: config.stationPowerPolicy };
     setConfig(next);
@@ -809,9 +926,24 @@ export function Dashboard() {
     }
   };
 
+  const getVehicleWaitEstimate = (vehicleId: string): WaitEstimate => {
+    if (isHighPrecisionPrediction) {
+      const hit = stationForecast?.vehicles[vehicleId];
+      if (hit) return hit;
+    }
+    return estimateVehicleWaitTimeStandard(vehicleId, state, config);
+  };
+  const getVehicleRemainingChargeSec = (vehicle: Vehicle): number => {
+    if (isHighPrecisionPrediction) {
+      const hit = stationForecast?.vehicles[vehicle.id]?.expectedRemainingChargeSec;
+      if (hit !== undefined) return hit;
+    }
+    return estimateRemainingChargeTime(vehicle);
+  };
+
   const selectedLiveVehicle = selectedVehicle ? state.vehicles.find((vehicle) => vehicle.id === selectedVehicle.id) ?? selectedVehicle : null;
-  const selectedEstimate = selectedLiveVehicle ? estimateVehicleWaitTime(selectedLiveVehicle.id, state, config) : null;
-  const selectedRemainingCharge = selectedLiveVehicle && ["moving_to_bay", "connecting", "charging"].includes(selectedLiveVehicle.status) ? estimateRemainingChargeTime(selectedLiveVehicle) : 0;
+  const selectedEstimate = selectedLiveVehicle ? getVehicleWaitEstimate(selectedLiveVehicle.id) : null;
+  const selectedRemainingCharge = selectedLiveVehicle && ["moving_to_bay", "connecting", "charging"].includes(selectedLiveVehicle.status) ? getVehicleRemainingChargeSec(selectedLiveVehicle) : 0;
 
   const diagnostics = (() => {
     if (multi && hasConnectorFault) return `故障枪口 ${faults.map(item => item.id).join("、")}，点击对应充电桩可恢复。`;
@@ -983,6 +1115,17 @@ export function Dashboard() {
                 <label className="check-row"><input type="checkbox" checked={config.maxAcceptableWaitSec === null} onChange={(event) => updateMaxAcceptableWait(event.target.checked ? null : 30 * 60)} />无限等待，不因超时弃队</label>
               </section>
               <section className="advanced-group">
+                <h4>预测引擎</h4>
+                <label className="select-row">预测模式<select aria-label="预测模式" value={config.predictionMode ?? "standard"} onChange={(event) => updateConfig("predictionMode", event.target.value as PredictionMode)}>{Object.entries(predictionModeNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+                {isHighPrecisionPrediction && <>
+                  <ParameterRow label="蒙特卡洛样本数" value={config.predictionSampleCount ?? 24} min={MIN_PREDICTION_SAMPLE_COUNT} max={MAX_PREDICTION_SAMPLE_COUNT} step={1} unit="次" onChange={(value) => updateConfig("predictionSampleCount", Math.max(MIN_PREDICTION_SAMPLE_COUNT, Math.min(MAX_PREDICTION_SAMPLE_COUNT, Math.round(value))))} />
+                  <div className="model-value-list">
+                    <span>回放引擎 <strong>完整前向仿真</strong></span>
+                    <span>计算耗时 <strong>{activeStationForecast ? `${Math.round(activeStationForecast.computeTimeMs)} ms` : "计算中"}</strong></span>
+                  </div>
+                </>}
+              </section>
+              <section className="advanced-group">
                 <h4>会话时序</h4>
                 <ParameterRow label="车位换车周转" value={config.turnoverSec ?? 60} min={0} max={300} step={15} unit="秒" onChange={(value) => updateConfig("turnoverSec", value)} />
                 <div className="model-value-list"><span>驶入 <strong>{config.movementSec} 秒</strong></span><span>握手 <strong>{config.handshakeSec} 秒</strong></span><span>断开 <strong>{config.disconnectSec} 秒</strong></span><span>随机种子 <strong>{config.randomSeed}</strong></span></div>
@@ -1063,13 +1206,14 @@ export function Dashboard() {
               {multi && <button className="pile-back" onClick={() => setDetailId(null)}>← 返回全站</button>}
               <header className="pile-overview"><div><h3>{pile.name}</h3><p>单枪上限 {config.connectorMaxPowerKw.toLocaleString("zh-CN")} kW · {policyNames[config.pilePolicy]}</p></div><div className="pile-output"><span>双枪实际 / 请求</span><strong>{Math.round(pileActualPowerKw).toLocaleString("zh-CN")}<small>/ {Math.round(pileRequestedPowerKw).toLocaleString("zh-CN")} kW</small></strong><p>整桩共享上限 {config.pileAggregateMaxPowerKw.toLocaleString("zh-CN")} kW</p></div></header>
               <div className={`shared-meter ${pileRequestedPowerKw > pileActualPowerKw + 0.001 ? "limited" : ""}`}><i style={{ width: `${Math.min(100, pileActualPowerKw / config.pileAggregateMaxPowerKw * 100)}%` }} /></div>
-              <div className="bay-grid"><ConnectorBay connector={connectorA} state={state} config={config} onVehicle={setSelectedVehicle} onToggleEnabled={handleToggleConnector} /><ConnectorBay connector={connectorB} state={state} config={config} onVehicle={setSelectedVehicle} onToggleEnabled={handleToggleConnector} /></div>
+              <div className="bay-grid"><ConnectorBay connector={connectorA} state={state} config={config} forecast={activeStationForecast} onVehicle={setSelectedVehicle} onToggleEnabled={handleToggleConnector} /><ConnectorBay connector={connectorB} state={state} config={config} forecast={activeStationForecast} onVehicle={setSelectedVehicle} onToggleEnabled={handleToggleConnector} /></div>
               <div className="pile-context"><span>A {Math.round(connectorA.actualPowerKw).toLocaleString("zh-CN")} kW</span><span className={pileRequestedPowerKw > pileActualPowerKw + 0.001 ? "warning-text" : ""}>{pileRequestedPowerKw > pileActualPowerKw + 0.001 ? "实际功率低于请求" : "按当前请求输出"}</span><span>B {Math.round(connectorB.actualPowerKw).toLocaleString("zh-CN")} kW</span></div>
             </section>
             )}
             <section className="queue-zone" aria-label="车辆等候队列">
-              <div className="queue-label"><div><strong>等候队列</strong><span>单一全局队列 · 按现有调度策略分配</span></div><p><strong>{state.queue.length}</strong> 辆 · 闪充 {flashWaiting} · 普通 {standardWaiting}</p></div>
-              <div ref={queueListRef} className={`queue-list ${isQueueExpanded ? "expanded" : ""}`} id="station-queue-list">{visibleQueueIds.map((id, index) => { const vehicle = state.vehicles.find((item) => item.id === id)!; const estimate = estimateVehicleWaitTime(id, state, config); const eligibility = vehicle.chargingClass === "flash_capable" ? "闪充 · A/B" : "普通 · 仅 A"; return <button className="queue-item" key={id} title={`${vehicle.id} · ${vehicle.chargingClass === "flash_capable" ? "闪充兼容，可用 A / B" : "普通直流，仅可用 A"} · 预计等待 ${formatDuration(estimate.expectedWaitSec)}`} onClick={() => setSelectedVehicle(vehicle)}><span>{String(index + 1).padStart(2, "0")}</span><div><strong>{vehicle.id}</strong><small>{eligibility}</small></div><em>约 {formatDuration(estimate.expectedWaitSec)}</em></button>; })}{state.queue.length === 0 && <span className="empty-queue">当前没有等待车辆</span>}{hiddenQueueCount > 0 && <button className="queue-more" aria-expanded={isQueueExpanded} aria-controls="station-queue-list" onClick={() => setQueueExpanded((value) => !value)}>{isQueueExpanded ? <><strong>收起队列</strong><small>保留前 {queuePreviewLimit} 辆</small></> : <><strong>另有 {hiddenQueueCount} 辆</strong><small>展开全部</small></>}</button>}</div>
+              <div className="queue-label"><div><strong>等候队列</strong><span>{isHighPrecisionPrediction ? `高精度蒙特卡洛 · ${config.predictionSampleCount ?? 24} 样本前向回放` : "单一全局队列 · 按现有调度策略分配"}</span></div><p><strong>{state.queue.length}</strong> 辆 · 闪充 {flashWaiting} · 普通 {standardWaiting}</p></div>
+              <div ref={queueListRef} className={`queue-list ${isQueueExpanded ? "expanded" : ""}`} id="station-queue-list">{visibleQueueIds.map((id, index) => { const vehicle = state.vehicles.find((item) => item.id === id)!; const estimate = getVehicleWaitEstimate(id); const eligibility = vehicle.chargingClass === "flash_capable" ? "闪充 · A/B" : "普通 · 仅 A"; const quantileTitle = estimate.quantiles ? `（P50 ${formatDuration(estimate.quantiles.p50Sec)} / P90 ${formatDuration(estimate.quantiles.p90Sec)}）` : ""; const abandonTitle = estimate.abandonProbability && estimate.abandonProbability > 0 ? ` · 弃队概率 ${Math.round(estimate.abandonProbability * 100)}%` : ""; return <button className="queue-item" key={id} title={`${vehicle.id} · ${vehicle.chargingClass === "flash_capable" ? "闪充兼容，可用 A / B" : "普通直流，仅可用 A"} · 预计等待 ${formatDuration(estimate.expectedWaitSec)}${quantileTitle}${abandonTitle}`} onClick={() => setSelectedVehicle(vehicle)}><span>{String(index + 1).padStart(2, "0")}</span><div><strong>{vehicle.id}</strong><small>{eligibility}</small></div><em className={isHighAbandonRisk(estimate) ? "warning-text" : undefined}>{formatQueuedEstimate(estimate, "compact")}</em></button>; })}{state.queue.length === 0 && <span className="empty-queue">当前没有等待车辆</span>}{hiddenQueueCount > 0 && <button className="queue-more" aria-expanded={isQueueExpanded} aria-controls="station-queue-list" onClick={() => setQueueExpanded((value) => !value)}>{isQueueExpanded ? <><strong>收起队列</strong><small>保留前 {queuePreviewLimit} 辆</small></> : <><strong>另有 {hiddenQueueCount} 辆</strong><small>展开全部</small></>}</button>}</div>
+              {activeStationForecast?.stationMetrics && <div className="forecast-summary-line" aria-label="高精度前向预测风险摘要"><span>蒙特卡洛前向风险</span><p>峰值队列 P90 <strong>{Math.round(activeStationForecast.stationMetrics.p90PeakQueueLength)} 辆</strong> · 储能最低 SOC P10 <strong>{activeStationForecast.stationMetrics.p10MinStorageSocPercent.toFixed(0)}%</strong> · 弃队概率 <strong>{Math.round(activeStationForecast.stationMetrics.abandonEventProbability * 100)}%</strong> · 限功率概率 <strong>{Math.round(activeStationForecast.stationMetrics.powerCurtailmentProbability * 100)}%</strong></p></div>}
               <div className={`station-diagnostic ${stationNoticeActive ? "active" : ""}`}><span>{stationNoticeActive ? "需关注" : "调度正常"}</span><p>{diagnostics}</p></div>
             </section>
           </div>
@@ -1130,8 +1274,8 @@ export function Dashboard() {
           <nav className="tabs" aria-label="数据视图">{tabs.map(({ name, kind }) => <button className={`${tab === name ? "active " : ""}tab-${kind}`} key={name} onClick={() => setTab(name)}>{name}{name === "事件" && state.events.length > 0 && <span>{Math.min(99, state.events.length)}</span>}</button>)}{tab === "车辆" && <button className="export-csv" onClick={exportCsv}>导出车辆 CSV</button>}</nav>
           {tab === "车辆" && <>
             <div className="mobile-analysis-toolbar"><span>{state.vehicles.length} 辆车辆</span><button type="button" onClick={exportCsv}>导出车辆 CSV</button></div>
-            <MobileVehicleList state={state} config={config} onVehicle={setSelectedVehicle} />
-            <div className="tab-content table-wrap desktop-vehicle-table"><table><thead><tr><th>车辆</th><th>车型</th><th>状态</th><th className="table-number">SOC</th><th className="table-number">功率</th><th className="table-number">等待用时</th><th className="table-number">充电用时</th><th className="table-number">预计剩余</th><th>枪口</th><th>限功率原因</th></tr></thead><tbody>{state.vehicles.slice(-50).reverse().map((vehicle) => { const zeroPowerCurtailed = vehicle.status === "charging" && vehicle.requestedPowerKw > 0.001 && vehicle.actualPowerKw <= 0.001; const remaining = vehicle.status === "queued" ? estimateVehicleWaitTime(vehicle.id, state, config).expectedWaitSec : ["moving_to_bay", "connecting", "charging"].includes(vehicle.status) ? estimateRemainingChargeTime(vehicle) : 0; const remainingLabel = vehicle.status === "queued" ? `等待 ${formatDuration(remaining)}` : zeroPowerCurtailed ? "受限暂停" : ["moving_to_bay", "connecting", "charging"].includes(vehicle.status) ? `充电 ${formatDuration(remaining)}` : "—"; const visibleLimitReasons = vehicle.limitReasons.filter((reason) => reason !== "none"); return <tr key={vehicle.id} onClick={() => setSelectedVehicle(vehicle)}><td><strong>{vehicle.id}</strong></td><td className="vehicle-model-cell" title={vehicle.name}><span className="vehicle-model-name">{vehicle.name}</span><small>{vehicle.chargingClass === "flash_capable" ? "闪充" : "普通"}</small></td><td><span className={`table-status ${vehicle.status}`}>{statusNames[vehicle.status]}</span></td><td className="table-number">{vehicle.currentSocPercent.toFixed(1)}% → {vehicle.targetSocPercent}%</td><td className="table-number table-power"><span>{Math.round(vehicle.actualPowerKw).toLocaleString("zh-CN")}</span><small>kW</small></td><td className="table-number">{formatDuration(vehicleWaitDuration(vehicle, state.timeSec))}</td><td className="table-number">{vehicle.chargingStartedAtSec === undefined ? "—" : formatDuration(vehicleChargeDuration(vehicle, state.timeSec))}</td><td className="table-number"><span className="remaining-cell">{remainingLabel}</span></td><td>{vehicle.assignedConnectorId ?? "—"}</td><td>{visibleLimitReasons.length ? visibleLimitReasons.join(" / ") : "—"}</td></tr>; })}</tbody></table></div>
+            <MobileVehicleList state={state} getWaitEstimate={getVehicleWaitEstimate} getRemainingChargeSec={getVehicleRemainingChargeSec} onVehicle={setSelectedVehicle} />
+            <div className="tab-content table-wrap desktop-vehicle-table"><table><thead><tr><th>车辆</th><th>车型</th><th>状态</th><th className="table-number">SOC</th><th className="table-number">功率</th><th className="table-number">等待用时</th><th className="table-number">充电用时</th><th className="table-number">预计剩余</th><th>枪口</th><th>限功率原因</th></tr></thead><tbody>{state.vehicles.slice(-50).reverse().map((vehicle) => { const zeroPowerCurtailed = vehicle.status === "charging" && vehicle.requestedPowerKw > 0.001 && vehicle.actualPowerKw <= 0.001; const queuedEstimate = vehicle.status === "queued" ? getVehicleWaitEstimate(vehicle.id) : null; const remaining = ["moving_to_bay", "connecting", "charging"].includes(vehicle.status) ? getVehicleRemainingChargeSec(vehicle) : 0; const remainingLabel = queuedEstimate ? formatQueuedEstimate(queuedEstimate, "table") : zeroPowerCurtailed ? "受限暂停" : ["moving_to_bay", "connecting", "charging"].includes(vehicle.status) ? `充电 ${formatDuration(remaining)}` : "—"; const visibleLimitReasons = vehicle.limitReasons.filter((reason) => reason !== "none"); return <tr key={vehicle.id} onClick={() => setSelectedVehicle(vehicle)}><td><strong>{vehicle.id}</strong></td><td className="vehicle-model-cell" title={vehicle.name}><span className="vehicle-model-name">{vehicle.name}</span><small>{vehicle.chargingClass === "flash_capable" ? "闪充" : "普通"}</small></td><td><span className={`table-status ${vehicle.status}`}>{statusNames[vehicle.status]}</span></td><td className="table-number">{vehicle.currentSocPercent.toFixed(1)}% → {vehicle.targetSocPercent}%</td><td className="table-number table-power"><span>{Math.round(vehicle.actualPowerKw).toLocaleString("zh-CN")}</span><small>kW</small></td><td className="table-number">{formatDuration(vehicleWaitDuration(vehicle, state.timeSec))}</td><td className="table-number">{vehicle.chargingStartedAtSec === undefined ? "—" : formatDuration(vehicleChargeDuration(vehicle, state.timeSec))}</td><td className="table-number"><span className={`remaining-cell${queuedEstimate && isHighAbandonRisk(queuedEstimate) ? " warning-text" : ""}`}>{remainingLabel}</span></td><td>{vehicle.assignedConnectorId ?? "—"}</td><td>{visibleLimitReasons.length ? visibleLimitReasons.join(" / ") : "—"}</td></tr>; })}</tbody></table></div>
           </>}
           {tab === "事件" && <div className="tab-content event-list">{state.events.map((event) => <article key={event.id} className={event.level}><time>T+{formatTime(event.timeSec)}</time><span>{event.message}</span><small title={event.type}>{event.level === "warning" && <b>警告 · </b>}{event.type}</small></article>)}{state.events.length === 0 && <p className="empty-state">仿真事件将在这里记录。</p>}</div>}
           {tab === "运营结果" && <div className="tab-content analytics-grid"><section className="analytics-group"><h3>吞吐结果</h3><MetricCard label="累计到站" value={`${state.totalArrivals} 辆`} note="包含手动与自动车辆" /><MetricCard label="完成率" value={`${state.totalArrivals ? (completedVehicles.length / state.totalArrivals * 100).toFixed(1) : 0}%`} note="当前仿真窗口" /></section><section className="analytics-group"><h3>枪口分工</h3><MetricCard label="A 服务闪充 / 普通" value={`${statsA.servedFlash} / ${statsA.servedStandard}`} note="按实际会话统计" /><MetricCard label="B 服务闪充" value={`${statsB.servedFlash} 辆`} note="普通车辆始终为 0" /><MetricCard label="双枪同时工作" value={`${state.timeSec ? (sumPile("simultaneousSec") / pileSeconds * 100).toFixed(1) : "0.0"}%`} note="整桩时间占比" /></section><section className="analytics-group"><h3>约束损失</h3><MetricCard label="整桩共享上限受限时间" value={`${state.timeSec ? (sumPile("aggregateLimitedSec") / pileSeconds * 100).toFixed(1) : "0.0"}%`} note={`当前上限 ${config.pileAggregateMaxPowerKw.toLocaleString("zh-CN")} kW · ${formatDuration(sumPile("aggregateLimitedSec"))}`} /><MetricCard label="受限减少电量" value={`${sumPile("curtailedEnergyKWh").toFixed(2)} kWh`} note="相对枪口请求估算" /></section><section className="analytics-group"><h3>储能与经济性</h3><MetricCard label="储能累计放电" value={`${state.storage.cumulativeDischargeKWh.toFixed(1)} kWh`} note={`等效循环 ${(state.storage.cumulativeDischargeKWh / state.storage.capacityKWh).toFixed(3)}`} /><MetricCard label="累计购电成本" value={`¥${gridCostYuan.toFixed(1)}`} note={`度电 ${costPerDeliveredKWh.toFixed(2)} 元/kWh · 现${tariffTierLabels[currentTariff.tier]}`} /><MetricCard label="储能净节省电费" value={`¥${storageSavingsYuan.toFixed(1)}`} note={`${storageStrategyLabels[tariffConfig.storageStrategy]} · 按谷价折算余量`} accent={storageSavingsYuan > 0.1 ? "green" : undefined} /></section></div>}
@@ -1179,7 +1323,7 @@ export function Dashboard() {
       <footer className="app-footer"><span>模型单位：功率 kW · 能量 kWh · 时间 s · SOC 0–100</span><span>随机种子 {config.randomSeed} · schema v{config.schemaVersion}</span><span>能量流符号：电网输入为正，储能放电为正 / 充电为负</span></footer>
 
       {showAdd && (() => { const manualModel = config.vehicleModels.find((m) => m.id === manualVehicleModelId) ?? config.vehicleModels[0]; const handleModelSwitch = (modelId: string) => { setManualVehicleModelId(modelId); const m = config.vehicleModels.find((x) => x.id === modelId); if (m) setManual((v) => ({ ...v, capacity: m.usableBatteryCapacityKWh, maxPower: m.chargingClass === "flash_capable" ? 1500 : 520 })); }; return <div className="modal-backdrop" role="presentation" onMouseDown={() => setShowAdd(false)}><section className="modal" data-dialog-id="add-vehicle" role="dialog" aria-modal="true" aria-labelledby="add-title" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" aria-label="关闭手动添加车辆" onClick={() => setShowAdd(false)}>×</button><span>MANUAL ARRIVAL</span><h2 id="add-title">手动添加车辆</h2><label className="manual-model-select"><span>车型</span><select data-initial-focus title={manualModel?.name} value={manualVehicleModelId} onChange={(event) => handleModelSwitch(event.target.value)}>{config.vehicleModels.map((m) => <option key={m.id} value={m.id}>{m.name} · {m.chargingClass === "flash_capable" ? "闪充" : "普通"}</option>)}</select></label><div className="form-grid"><label>添加数量（辆）<input type="number" inputMode="numeric" min="1" max="30" value={manual.quantity} onChange={(event) => setManual((value) => ({ ...value, quantity: Math.max(1, Math.min(30, Number(event.target.value) || 1)) }))} /></label><label>本次电池容量<input type="number" inputMode="decimal" value={manual.capacity} onChange={(event) => setManual((value) => ({ ...value, capacity: Number(event.target.value) }))} /><small>默认取自车型，仅影响本次</small></label><label>本次峰值功率<input type="number" inputMode="decimal" value={manual.maxPower} onChange={(event) => setManual((value) => ({ ...value, maxPower: Number(event.target.value) }))} /><small>kW · 仅影响本次</small></label><label>初始 SOC %<input type="number" inputMode="decimal" min="0" max="95" value={manual.initialSoc} onChange={(event) => setManual((value) => ({ ...value, initialSoc: Number(event.target.value) }))} /></label><label>目标 SOC %<input type="number" inputMode="decimal" min="1" max="100" value={manual.targetSoc} onChange={(event) => setManual((value) => ({ ...value, targetSoc: Number(event.target.value) }))} /></label></div><p className="assumption">批量车辆按相同参数到达；本次容量和峰值功率仅覆盖本次添加，不修改车型配置。</p><button className="primary-action modal-submit" onClick={addVehicle}>添加 {Math.max(1, Math.min(30, Math.round(manual.quantity)))} 辆{manualModel?.name ?? ""}并参与调度</button></section></div>; })()}
-      {selectedLiveVehicle && <div className="drawer-backdrop" role="presentation" onMouseDown={() => setSelectedVehicle(null)}><aside className="vehicle-drawer" data-dialog-id="vehicle-drawer" role="dialog" aria-modal="true" aria-label={`${selectedLiveVehicle.id} 车辆详情`} onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" data-initial-focus aria-label="关闭车辆详情" onClick={() => setSelectedVehicle(null)}>×</button><span>VEHICLE SESSION</span><h2>{selectedLiveVehicle.id}</h2><p className="drawer-subtitle">{selectedLiveVehicle.name} · {selectedLiveVehicle.chargingClass === "flash_capable" ? "闪充车型" : "普通车型"}</p><div className="drawer-soc"><div><span>当前 SOC</span><strong>{selectedLiveVehicle.currentSocPercent.toFixed(1)}%</strong></div><i><em style={{ width: `${selectedLiveVehicle.currentSocPercent}%` }} /></i><small>初始 {selectedLiveVehicle.initialSocPercent}% · 目标 {selectedLiveVehicle.targetSocPercent}%</small></div><dl><div><dt>车型</dt><dd>{selectedLiveVehicle.name}</dd></div><div><dt>类别</dt><dd>{selectedLiveVehicle.chargingClass === "flash_capable" ? "闪充车型" : "普通车型"}</dd></div><div><dt>电池容量</dt><dd>{selectedLiveVehicle.usableBatteryCapacityKWh} kWh</dd></div><div><dt>当前状态</dt><dd>{statusNames[selectedLiveVehicle.status]}</dd></div><div><dt>当前 / 请求功率</dt><dd>{Math.round(selectedLiveVehicle.actualPowerKw)} / {Math.round(selectedLiveVehicle.requestedPowerKw)} kW</dd></div><div><dt>可用枪口</dt><dd>{selectedLiveVehicle.chargingClass === "flash_capable" ? "A 通用、B 专用" : "仅 A 通用"}</dd></div><div><dt>当前分配</dt><dd>{selectedLiveVehicle.assignedConnectorId ?? "尚未分配"}</dd></div><div><dt>已充入电量</dt><dd>{selectedLiveVehicle.deliveredEnergyKWh.toFixed(2)} kWh</dd></div><div><dt>等待用时</dt><dd>{formatDuration(vehicleWaitDuration(selectedLiveVehicle, state.timeSec))}</dd></div><div><dt>充电用时</dt><dd>{selectedLiveVehicle.chargingStartedAtSec === undefined ? "—" : formatDuration(vehicleChargeDuration(selectedLiveVehicle, state.timeSec))}</dd></div><div><dt>预计剩余等待</dt><dd>{selectedLiveVehicle.status === "queued" && selectedEstimate ? formatDuration(selectedEstimate.expectedWaitSec) : "—"}</dd></div><div><dt>预计剩余充电</dt><dd>{selectedLiveVehicle.status === "charging" && selectedLiveVehicle.requestedPowerKw > 0.001 && selectedLiveVehicle.actualPowerKw <= 0.001 ? "受限暂停" : selectedRemainingCharge > 0 ? formatDuration(selectedRemainingCharge) : "—"}</dd></div><div><dt>电池温度 / 健康度</dt><dd>{selectedLiveVehicle.batteryTemperatureC}°C / {selectedLiveVehicle.batteryHealthPercent}%</dd></div><div><dt>限功率原因</dt><dd>{selectedLiveVehicle.limitReasons.join("、")}</dd></div></dl>{selectedLiveVehicle.status === "queued" && selectedEstimate && <div className="estimate-box">{selectedEstimate.explanation.map((line) => <p key={line}>{line}</p>)}</div>}<h3>车辆时间线</h3><ol className="timeline">{selectedLiveVehicle.timeline.slice().reverse().map((item, index) => <li key={`${item.timeSec}-${index}`}><time>T+{formatTime(item.timeSec)}</time><strong>{statusNames[item.status]}</strong><span>{item.note}</span></li>)}</ol></aside></div>}
+      {selectedLiveVehicle && <div className="drawer-backdrop" role="presentation" onMouseDown={() => setSelectedVehicle(null)}><aside className="vehicle-drawer" data-dialog-id="vehicle-drawer" role="dialog" aria-modal="true" aria-label={`${selectedLiveVehicle.id} 车辆详情`} onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" data-initial-focus aria-label="关闭车辆详情" onClick={() => setSelectedVehicle(null)}>×</button><span>VEHICLE SESSION</span><h2>{selectedLiveVehicle.id}</h2><p className="drawer-subtitle">{selectedLiveVehicle.name} · {selectedLiveVehicle.chargingClass === "flash_capable" ? "闪充车型" : "普通车型"}</p><div className="drawer-soc"><div><span>当前 SOC</span><strong>{selectedLiveVehicle.currentSocPercent.toFixed(1)}%</strong></div><i><em style={{ width: `${selectedLiveVehicle.currentSocPercent}%` }} /></i><small>初始 {selectedLiveVehicle.initialSocPercent}% · 目标 {selectedLiveVehicle.targetSocPercent}%</small></div><dl><div><dt>车型</dt><dd>{selectedLiveVehicle.name}</dd></div><div><dt>类别</dt><dd>{selectedLiveVehicle.chargingClass === "flash_capable" ? "闪充车型" : "普通车型"}</dd></div><div><dt>电池容量</dt><dd>{selectedLiveVehicle.usableBatteryCapacityKWh} kWh</dd></div><div><dt>当前状态</dt><dd>{statusNames[selectedLiveVehicle.status]}</dd></div><div><dt>当前 / 请求功率</dt><dd>{Math.round(selectedLiveVehicle.actualPowerKw)} / {Math.round(selectedLiveVehicle.requestedPowerKw)} kW</dd></div><div><dt>可用枪口</dt><dd>{selectedLiveVehicle.chargingClass === "flash_capable" ? "A 通用、B 专用" : "仅 A 通用"}</dd></div><div><dt>当前分配</dt><dd>{selectedLiveVehicle.assignedConnectorId ?? "尚未分配"}</dd></div><div><dt>已充入电量</dt><dd>{selectedLiveVehicle.deliveredEnergyKWh.toFixed(2)} kWh</dd></div><div><dt>等待用时</dt><dd>{formatDuration(vehicleWaitDuration(selectedLiveVehicle, state.timeSec))}</dd></div><div><dt>充电用时</dt><dd>{selectedLiveVehicle.chargingStartedAtSec === undefined ? "—" : formatDuration(vehicleChargeDuration(selectedLiveVehicle, state.timeSec))}</dd></div><div><dt>预计剩余等待</dt><dd>{selectedLiveVehicle.status === "queued" && selectedEstimate ? `${formatDuration(selectedEstimate.expectedWaitSec)}${isHighAbandonRisk(selectedEstimate) ? "（高弃队风险）" : ""}` : "—"}</dd></div>{selectedLiveVehicle.status === "queued" && selectedEstimate?.quantiles && <><div><dt>等待分位 P10/P50/P90</dt><dd>{formatDuration(selectedEstimate.quantiles.p10Sec)} / {formatDuration(selectedEstimate.quantiles.p50Sec)} / {formatDuration(selectedEstimate.quantiles.p90Sec)}</dd></div><div><dt>接驳 / 弃队概率</dt><dd>{Math.round((selectedEstimate.servedProbability ?? 1) * 100)}% / {Math.round((selectedEstimate.abandonProbability ?? 0) * 100)}%</dd></div></>}<div><dt>预计剩余充电</dt><dd>{selectedLiveVehicle.status === "charging" && selectedLiveVehicle.requestedPowerKw > 0.001 && selectedLiveVehicle.actualPowerKw <= 0.001 ? "受限暂停" : selectedRemainingCharge > 0 ? formatDuration(selectedRemainingCharge) : "—"}</dd></div><div><dt>电池温度 / 健康度</dt><dd>{selectedLiveVehicle.batteryTemperatureC}°C / {selectedLiveVehicle.batteryHealthPercent}%</dd></div><div><dt>限功率原因</dt><dd>{selectedLiveVehicle.limitReasons.join("、")}</dd></div></dl>{selectedLiveVehicle.status === "queued" && selectedEstimate && <div className="estimate-box">{selectedEstimate.explanation.map((line) => <p key={line}>{line}</p>)}</div>}<h3>车辆时间线</h3><ol className="timeline">{selectedLiveVehicle.timeline.slice().reverse().map((item, index) => <li key={`${item.timeSec}-${index}`}><time>T+{formatTime(item.timeSec)}</time><strong>{statusNames[item.status]}</strong><span>{item.note}</span></li>)}</ol></aside></div>}
       {showHelp && <div className="modal-backdrop" onMouseDown={() => setShowHelp(false)}><section className="modal help-modal" data-dialog-id="help" role="dialog" aria-modal="true" aria-labelledby="help-title" onMouseDown={(event) => event.stopPropagation()}>
         <div className="help-modal-header"><h2 id="help-title">兆瓦闪充站仿真 · 使用说明</h2><button className="modal-close" data-initial-focus aria-label="关闭帮助" onClick={() => setShowHelp(false)}>×</button></div>
         <div className="help-modal-body">

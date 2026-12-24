@@ -13,7 +13,8 @@ import {
   type SensitivitySweepOptions,
   type SensitivitySweepResult,
 } from "../simulation/batch-runner";
-import type { SimulationConfigV3 } from "../simulation/types";
+import { cloneStateForReplay, forecastStationWaitTimes, type HighPrecisionForecastOptions } from "../simulation/prediction";
+import type { SimulationConfigV3, SimulationState, StationForecast } from "../simulation/types";
 import type { AnalysisWorkerRequest, AnalysisWorkerResponse } from "../workers/analysis.worker";
 
 export interface AnalysisTaskHandle<T> {
@@ -231,6 +232,95 @@ export function startSensitivitySweepTask(
     cancel: () => {
       cancelled = true;
       workerTask.cancel();
+    },
+  };
+}
+
+export interface ForecastWorkerClient {
+  runForecast: (
+    state: SimulationState,
+    config: SimulationConfigV3,
+    options?: HighPrecisionForecastOptions,
+  ) => Promise<StationForecast>;
+  dispose: () => void;
+}
+
+export function createForecastWorkerClient(): ForecastWorkerClient {
+  let worker: Worker | null = null;
+  let workerDisabled = typeof Worker === "undefined";
+  const pending = new Map<number, { resolve: (value: StationForecast) => void; reject: (reason?: unknown) => void }>();
+
+  const ensureWorker = (): Worker | null => {
+    if (workerDisabled) return null;
+    if (worker) return worker;
+    try {
+      worker = new Worker(new URL("../workers/analysis.worker.ts", import.meta.url), { type: "module" });
+      worker.onmessage = (event: MessageEvent<AnalysisWorkerResponse>) => {
+        const msg = event.data;
+        const entry = pending.get(msg.requestId);
+        if (!entry) return;
+        if (msg.type === "result_forecast") {
+          pending.delete(msg.requestId);
+          entry.resolve(msg.result);
+        } else if (msg.type === "error") {
+          pending.delete(msg.requestId);
+          entry.reject(new Error(msg.message));
+        }
+      };
+      worker.onerror = () => {
+        workerDisabled = true;
+        worker?.terminate();
+        worker = null;
+        for (const [, entry] of pending) {
+          entry.reject(new Error("WORKER_FALLBACK"));
+        }
+        pending.clear();
+      };
+      return worker;
+    } catch {
+      workerDisabled = true;
+      return null;
+    }
+  };
+
+  return {
+    runForecast: async (state, config, options) => {
+      const compactState = cloneStateForReplay(state);
+      const activeWorker = ensureWorker();
+      if (!activeWorker) {
+        await yieldToMainThread();
+        return forecastStationWaitTimes(compactState, config, options);
+      }
+      const requestId = nextRequestId++;
+      try {
+        return await new Promise<StationForecast>((resolve, reject) => {
+          pending.set(requestId, { resolve, reject });
+          const request: AnalysisWorkerRequest = {
+            type: "run_forecast",
+            requestId,
+            state: compactState,
+            config,
+            options,
+          };
+          activeWorker.postMessage(request);
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === "WORKER_FALLBACK") {
+          await yieldToMainThread();
+          return forecastStationWaitTimes(compactState, config, options);
+        }
+        throw error;
+      }
+    },
+    dispose: () => {
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+      for (const [, entry] of pending) {
+        entry.reject(new Error("FORECAST_DISPOSED"));
+      }
+      pending.clear();
     },
   };
 }

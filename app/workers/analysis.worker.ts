@@ -6,7 +6,8 @@ import {
   type SensitivitySweepOptions,
   type SensitivitySweepResult,
 } from "../simulation/batch-runner";
-import type { SimulationConfigV3 } from "../simulation/types";
+import { forecastStationWaitTimes, type HighPrecisionForecastOptions } from "../simulation/prediction";
+import type { SimulationConfigV3, SimulationState, StationForecast } from "../simulation/types";
 
 export type AnalysisWorkerRequest =
   | {
@@ -21,12 +22,20 @@ export type AnalysisWorkerRequest =
       requestId: number;
       baseConfig: SimulationConfigV3;
       options: SensitivitySweepOptions;
+    }
+  | {
+      type: "run_forecast";
+      requestId: number;
+      state: SimulationState;
+      config: SimulationConfigV3;
+      options?: HighPrecisionForecastOptions;
     };
 
 export type AnalysisWorkerResponse =
   | { type: "progress"; requestId: number; completedRuns: number; totalRuns: number }
   | { type: "result_ab"; requestId: number; result: AbComparisonResult }
   | { type: "result_sweep"; requestId: number; result: SensitivitySweepResult }
+  | { type: "result_forecast"; requestId: number; result: StationForecast }
   | { type: "error"; requestId: number; message: string };
 
 const workerScope = self as unknown as {
@@ -54,6 +63,12 @@ workerScope.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
         },
       });
       workerScope.postMessage({ type: "result_sweep", requestId: payload.requestId, result });
+      return;
+    }
+
+    if (payload.type === "run_forecast") {
+      const result = forecastStationWaitTimes(payload.state, payload.config, payload.options);
+      workerScope.postMessage({ type: "result_forecast", requestId: payload.requestId, result });
     }
   } catch (error) {
     workerScope.postMessage({

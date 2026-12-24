@@ -345,6 +345,10 @@ input[type="range"] { width: 100%; height: 3px; accent-color: var(--cyan); }
 .station-diagnostic > span { font-size: 10px; font-weight: 650; white-space: nowrap; }
 .station-diagnostic p { margin: 0; font-size: 10px; line-height: 1.4; }
 .station-diagnostic.active { color: var(--amber); }
+.forecast-summary-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 7px 0 2px; border-top: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums lining-nums; }
+.forecast-summary-line > span { color: var(--blue); font-size: 10px; font-weight: 650; white-space: nowrap; }
+.forecast-summary-line p { margin: 0; font-size: 10px; line-height: 1.4; }
+.forecast-summary-line strong { color: var(--text); font-weight: 600; }
 
 .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; padding: 0 10px 8px; }
 .metric-card { position: relative; min-height: 84px; padding: 11px 10px; border: 0; border-bottom: 1px solid var(--line); background: transparent; overflow: hidden; }

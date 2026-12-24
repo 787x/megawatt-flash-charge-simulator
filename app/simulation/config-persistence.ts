@@ -1,12 +1,17 @@
 import { baseConfig, scenarioPresets } from "./presets.js";
 import { cloneTariffConfig, createDefaultTariffConfig, validateTariffConfig } from "./tariff.js";
-import { stationPolicies, type SimulationConfig, type SimulationConfigV3 } from "./types.js";
+import { predictionModes, stationPolicies, type PredictionMode, type SimulationConfig, type SimulationConfigV3 } from "./types.js";
 import {
   cloneVehicleModels,
   migrateConfigV2ToV3,
   validateVehicleModels,
   type VehicleModelValidationError,
 } from "./vehicle-models.js";
+
+export const DEFAULT_PREDICTION_MODE: PredictionMode = "standard";
+export const DEFAULT_PREDICTION_SAMPLE_COUNT = 24;
+export const MIN_PREDICTION_SAMPLE_COUNT = 1;
+export const MAX_PREDICTION_SAMPLE_COUNT = 500;
 
 let _baseConfigV3: SimulationConfigV3 | null = null;
 
@@ -19,6 +24,8 @@ export function getBaseConfigV3(): SimulationConfigV3 {
       schemaVersion: 3,
       vehicleModels: v3Partial.vehicleModels,
       tariff: createDefaultTariffConfig(),
+      predictionMode: rest.predictionMode ?? DEFAULT_PREDICTION_MODE,
+      predictionSampleCount: rest.predictionSampleCount ?? DEFAULT_PREDICTION_SAMPLE_COUNT,
     } as SimulationConfigV3;
   }
   return _baseConfigV3;
@@ -41,6 +48,19 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
   if ("stationPowerPolicy" in obj && !stationPolicies.some((policy) => policy === obj.stationPowerPolicy)) {
     return { ok: false, error: "未知站级功率策略" };
   }
+  if ("predictionMode" in obj && obj.predictionMode !== undefined && !predictionModes.some((mode) => mode === obj.predictionMode)) {
+    return { ok: false, error: "未知预测模式" };
+  }
+  if (
+    "predictionSampleCount" in obj &&
+    obj.predictionSampleCount !== undefined &&
+    (typeof obj.predictionSampleCount !== "number" ||
+      !Number.isInteger(obj.predictionSampleCount) ||
+      obj.predictionSampleCount < MIN_PREDICTION_SAMPLE_COUNT ||
+      obj.predictionSampleCount > MAX_PREDICTION_SAMPLE_COUNT)
+  ) {
+    return { ok: false, error: `蒙特卡洛采样次数必须是 ${MIN_PREDICTION_SAMPLE_COUNT}–${MAX_PREDICTION_SAMPLE_COUNT} 的整数` };
+  }
   const tariffResult = validateTariffConfig(obj.tariff);
   if (!tariffResult.ok) {
     return { ok: false, error: tariffResult.error };
@@ -62,6 +82,8 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
         ...rest,
         pileCount: rest.pileCount ?? baseConfig.pileCount,
         stationPowerPolicy: rest.stationPowerPolicy ?? baseConfig.stationPowerPolicy,
+        predictionMode: rest.predictionMode ?? DEFAULT_PREDICTION_MODE,
+        predictionSampleCount: rest.predictionSampleCount ?? DEFAULT_PREDICTION_SAMPLE_COUNT,
         schemaVersion: 3,
         vehicleModels: cloneVehicleModels(v3.vehicleModels),
         tariff: tariffResult.tariff,
@@ -82,6 +104,8 @@ export function parseSimulationConfig(input: unknown): ParseConfigResult {
       ok: true,
       config: {
         ...rest,
+        predictionMode: rest.predictionMode ?? DEFAULT_PREDICTION_MODE,
+        predictionSampleCount: rest.predictionSampleCount ?? DEFAULT_PREDICTION_SAMPLE_COUNT,
         schemaVersion: 3,
         vehicleModels: v3Partial.vehicleModels,
         tariff: tariffResult.tariff,
