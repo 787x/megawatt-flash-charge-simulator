@@ -9,7 +9,7 @@
 - 右侧抽屉直接压住顶部粘性导航栏（右侧控制区被遮挡，`速度 10×` 被截断），左侧主体也缺少背景遮罩区分层级；
 - 顶部眉标显示英文 `VEHICLE SESSION`，底部 `限功率原因` 显示原始值 `none`（车辆表格中为 `—`）；且按 `Esc` 无法关闭。
 
-![车辆详情抽屉覆盖顶栏与显示原始 none](./screenshots/issue-1-drawer-overlap.png)
+![车辆详情抽屉覆盖顶栏与显示原始 none](./screenshots/pr-1-issue-1-drawer-overlap.png)
 
 ---
 
@@ -20,7 +20,7 @@
 - **A 通用枪车辆卡片**：`S-006 普通直流快充车辆普通` 中车型名与类型标签紧贴无间距；
 - **右侧统计栏**：`普通车等待` 下方注释折成 `仅计 A 通用枪服务能 / 力`。
 
-![功率流向折行、左侧按钮折行与枪位标签粘连](./screenshots/issue-2-powerflow-and-sidebar.png)
+![功率流向折行、左侧按钮折行与枪位标签粘连](./screenshots/pr-1-issue-2-powerflow-and-sidebar.png)
 
 ---
 
@@ -29,7 +29,7 @@
 - **事件标签页**：右侧直接露出内部 `snake_case` 事件码（`vehicle_arrived`、`dedicated_connector_idle...`、`vehicle_abandoned`、`vehicle_departed`、`charging_completed`）；
 - **固定 Footer 冲突**：点击“保存”后右下角提示 `场景已保存到本机` 直接压在底部固定栏文字（`能量流符号：...`）与列表末行之上。
 
-![事件列表内部事件码与底栏 Toast 重叠](./screenshots/issue-4-events-raw-codes.png)
+![事件列表内部事件码与底栏 Toast 重叠](./screenshots/pr-1-issue-4-events-raw-codes.png)
 
 ---
 
@@ -37,7 +37,7 @@
 
 - 右侧 SOC–功率点位编辑列表在固定高度滚动框内被拦腰截断（`SOC 95 %` 仅露出半行），缺少明显溢出提示；右下角 Toast 同样与固定底栏重叠。
 
-![模型曲线右侧 SOC 表格截断](./screenshots/issue-5-model-table-clip.png)
+![模型曲线右侧 SOC 表格截断](./screenshots/pr-1-issue-5-model-table-clip.png)
 
 ---
 
@@ -45,7 +45,7 @@
 
 - 顶部导航区折成 5 行（标题、场景选择、状态与时间、播放控制、保存/导入/导出/重置、浅色/帮助），占据约 1/3 屏高。
 
-![移动端顶部栏占屏过高](./screenshots/issue-6-mobile-header.png)
+![移动端顶部栏占屏过高](./screenshots/pr-1-issue-6-mobile-header.png)
 
 ---
 
@@ -53,4 +53,4 @@
 
 - 底部 `车辆 / 事件 / 运营结果 / 模型 · 车型与曲线` 标签栏横向溢出，紧贴表头出现一条较突兀的灰色原生横向滚动条，`参考 · 参数来源` 等入口被挤到可视区外。
 
-![移动端数据视图标签栏横向溢出](./screenshots/issue-7-mobile-queue-tabs.png)
+![移动端数据视图标签栏横向溢出](./screenshots/pr-1-issue-7-mobile-queue-tabs.png)

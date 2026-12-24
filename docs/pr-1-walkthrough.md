@@ -35,18 +35,18 @@
 
 | 修复前 | 修复后 |
 | --- | --- |
-| ![修复前：抽屉覆盖顶栏右侧控制区](./screenshots/issue-1-drawer-overlap.png) | ![修复后：抽屉从顶栏下方展开，顶栏完整可用且左侧有柔和遮罩](./screenshots/after-1-desktop-drawer.png) |
+| ![修复前：抽屉覆盖顶栏右侧控制区](./screenshots/pr-1-issue-1-drawer-overlap.png) | ![修复后：抽屉从顶栏下方展开，顶栏完整可用且左侧有柔和遮罩](./screenshots/pr-1-after-1-desktop-drawer.png) |
 
 #### 2. 移动端（390×844）顶部栏
 - 顶部栏高度从 `270.2px` 降至 `173.3px`，无横向溢出，首屏可见完整双曲线。
 
 | 修复前 | 修复后 |
 | --- | --- |
-| ![修复前：移动端顶部栏高度 270px，挤占首屏](./screenshots/issue-6-mobile-header.png) | ![修复后：移动端顶部栏紧凑 4 行（173px），双曲线首屏可见](./screenshots/after-2-mobile-header.png) |
+| ![修复前：移动端顶部栏高度 270px，挤占首屏](./screenshots/pr-1-issue-6-mobile-header.png) | ![修复后：移动端顶部栏紧凑 4 行（173px），双曲线首屏可见](./screenshots/pr-1-after-2-mobile-header.png) |
 
 #### 3. 移动端（390×844）数据视图标签栏
 - 全部 5 个标签与「导出车辆 CSV」整齐排布为 2 行，无横向滚动条；移动端点击车辆打开抽屉仍保持 `top: 0` 全高贴顶。
 
 | 修复前 | 修复后 |
 | --- | --- |
-| ![修复前：移动端标签栏横向溢出出现灰色滚动条](./screenshots/issue-7-mobile-queue-tabs.png) | ![修复后：移动端标签栏自然折成 2 行，无横向滚动条](./screenshots/after-3-mobile-tabs.png) |
+| ![修复前：移动端标签栏横向溢出出现灰色滚动条](./screenshots/pr-1-issue-7-mobile-queue-tabs.png) | ![修复后：移动端标签栏自然折成 2 行，无横向滚动条](./screenshots/pr-1-after-3-mobile-tabs.png) |
