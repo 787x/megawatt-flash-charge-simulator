@@ -10,7 +10,7 @@
     "build": "vinext build",
     "build:static": "vite build --config vite.static.config.ts",
     "start": "vinext start",
-    "test": "tsc -p tsconfig.test.json && node --test work/test-dist/engine.test.js work/test-dist/vehicle-models.test.js work/test-dist/config-persistence.test.js work/test-dist/tariff.test.js work/test-dist/batch-runner.test.js",
+    "test": "tsc -p tsconfig.test.json && node --test work/test-dist/engine.test.js work/test-dist/vehicle-models.test.js work/test-dist/config-persistence.test.js work/test-dist/tariff.test.js work/test-dist/batch-runner.test.js work/test-dist/prediction.test.js",
     "test:e2e": "node --test tests/rendered-html.test.mjs",
     "test:static": "node --test tests/static-build.test.mjs",
     "typecheck": "tsc --noEmit",

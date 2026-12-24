@@ -17,16 +17,27 @@ import type {
   WaitEstimate,
 } from "./types.js";
 import { resolveVehicleModels, type SimulationRuntimeConfig } from "./vehicle-models.js";
+import { estimateVehicleWaitTimeHighPrecision, isInsideForecastReplay } from "./prediction.js";
 
 const EPSILON = 0.001;
 const MAX_AUTO_VEHICLES = 5000;
 
 export function interpolateCurve(points: ChargingCurvePoint[], soc: number): number {
-  const sorted = [...points].sort((a, b) => a.soc - b.soc);
-  if (!sorted.length) return 0;
+  if (!points.length) return 0;
+  let isSorted = true;
+  for (let i = 1; i < points.length; i += 1) {
+    if (points[i].soc < points[i - 1].soc) {
+      isSorted = false;
+      break;
+    }
+  }
+  const sorted = isSorted ? points : [...points].sort((a, b) => a.soc - b.soc);
   if (soc <= sorted[0].soc) return sorted[0].powerKw;
   if (soc >= sorted[sorted.length - 1].soc) return sorted[sorted.length - 1].powerKw;
-  const upperIndex = sorted.findIndex((point) => point.soc >= soc);
+  let upperIndex = 1;
+  while (upperIndex < sorted.length && sorted[upperIndex].soc < soc) {
+    upperIndex += 1;
+  }
   const lower = sorted[upperIndex - 1];
   const upper = sorted[upperIndex];
   const ratio = (soc - lower.soc) / Math.max(EPSILON, upper.soc - lower.soc);
@@ -320,9 +331,11 @@ export function setConnectorEnabled(
   return dispatchVehicles(state, config);
 }
 
-function transition(vehicle: Vehicle, status: Vehicle["status"], timeSec: number, note: string) {
+function transition(vehicle: Vehicle, status: Vehicle["status"], timeSec: number, note: string, recordEvents = true) {
   vehicle.status = status;
-  vehicle.timeline.push({ timeSec, status, note });
+  if (recordEvents) {
+    vehicle.timeline.push({ timeSec, status, note });
+  }
 }
 
 function candidateForConnector(state: SimulationState, connector: Connector, excluded: Set<string>, config: SimulationRuntimeConfig): Vehicle | undefined {
@@ -347,7 +360,7 @@ function candidateForConnector(state: SimulationState, connector: Connector, exc
   return candidates[0];
 }
 
-function dispatchVehiclesInPlace(state: SimulationState, config: SimulationRuntimeConfig): SimulationState {
+function dispatchVehiclesInPlace(state: SimulationState, config: SimulationRuntimeConfig, recordEvents = true): SimulationState {
   const free = state.piles.flatMap((pile) => pile.enabled ? pile.connectors.filter((item) => item.enabled && !item.currentVehicleId && item.turnoverRemainingSec <= 0) : []);
   const ordered = [...free].sort((a, b) => (a.role === b.role ? 0 : a.role === "flash_dedicated" ? -1 : 1));
   const selected = new Set<string>();
@@ -362,7 +375,7 @@ function dispatchVehiclesInPlace(state: SimulationState, config: SimulationRunti
     const target = state.piles.flatMap((pile) => pile.connectors).find((item) => item.id === assignment.connector.id)!;
     const vehicle = state.vehicles.find((item) => item.id === assignment.vehicle.id)!;
     if (!isVehicleEligibleForConnector(vehicle, target)) {
-      addEvent(state, "vehicle_ineligible_for_connector", `${vehicle.id} 与 ${target.displayName} 不兼容，已取消分配`, "warning");
+      if (recordEvents) addEvent(state, "vehicle_ineligible_for_connector", `${vehicle.id} 与 ${target.displayName} 不兼容，已取消分配`, "warning");
       continue;
     }
     target.currentVehicleId = vehicle.id;
@@ -371,12 +384,14 @@ function dispatchVehiclesInPlace(state: SimulationState, config: SimulationRunti
     vehicle.assignedConnectorId = target.id;
     vehicle.assignedConnectorRole = target.role;
     vehicle.phaseRemainingSec = config.movementSec;
-    transition(vehicle, "moving_to_bay", state.timeSec, `驶入 ${target.displayName} 车位`);
+    transition(vehicle, "moving_to_bay", state.timeSec, `驶入 ${target.displayName} 车位`, recordEvents);
     state.queue = state.queue.filter((id) => id !== vehicle.id);
-    const eventType = target.role === "universal" ? "vehicle_assigned_to_universal" : "vehicle_assigned_to_flash_dedicated";
-    addEvent(state, eventType, `${vehicle.id} → ${target.displayName}`, "success");
-    if (target.role === "universal" && vehicle.chargingClass === "flash_capable") {
-      addEvent(state, "universal_connector_serving_flash_vehicle", `${vehicle.id} 正在兼容使用通用枪`, "warning");
+    if (recordEvents) {
+      const eventType = target.role === "universal" ? "vehicle_assigned_to_universal" : "vehicle_assigned_to_flash_dedicated";
+      addEvent(state, eventType, `${vehicle.id} → ${target.displayName}`, "success");
+      if (target.role === "universal" && vehicle.chargingClass === "flash_capable") {
+        addEvent(state, "universal_connector_serving_flash_vehicle", `${vehicle.id} 正在兼容使用通用枪`, "warning");
+      }
     }
     if (vehicle.chargingClass === "flash_capable") target.servedFlash += 1;
     else target.servedStandard += 1;
@@ -393,7 +408,12 @@ function nextRandom(state: SimulationState): number {
   return state.randomState / 4294967296;
 }
 
-export function addAutomaticVehicle(state: SimulationState, config: SimulationRuntimeConfig) {
+export function sampleNextAutoArrivalInterval(state: SimulationState, config: SimulationRuntimeConfig): number {
+  const mean = 3600 / Math.max(1, config.arrivalRatePerHour);
+  return Math.max(8, -Math.log(Math.max(0.001, 1 - nextRandom(state))) * mean);
+}
+
+export function addAutomaticVehicle(state: SimulationState, config: SimulationRuntimeConfig, recordEvents = true) {
   const models = resolveVehicleModels(config);
   const count = state.vehicles.length + 1;
   const chargingClass = nextRandom(state) < (config as SimulationConfig).flashShare ? "flash_capable" : "standard_dc";
@@ -409,17 +429,15 @@ export function addAutomaticVehicle(state: SimulationState, config: SimulationRu
   vehicle.targetSocPercent = wantsFullCharge ? 100 : Math.max(vehicle.currentSocPercent + 5, Math.round(partialTarget));
   vehicle.status = "queued";
   vehicle.queuedAtSec = state.timeSec;
-  vehicle.timeline = [{ timeSec: state.timeSec, status: "queued", note: "自动到达并加入队列" }];
+  vehicle.timeline = recordEvents ? [{ timeSec: state.timeSec, status: "queued", note: "自动到达并加入队列" }] : [];
   state.vehicles.push(vehicle);
   state.queue.push(vehicle.id);
   state.totalArrivals += 1;
-  addEvent(state, "vehicle_arrived", `${vehicle.id}（${vehicle.name}）到达入口`);
-  const mean = 3600 / Math.max(1, config.arrivalRatePerHour);
-  const interval = Math.max(8, -Math.log(Math.max(0.001, 1 - nextRandom(state))) * mean);
-  state.nextAutoArrivalSec = state.timeSec + interval;
+  if (recordEvents) addEvent(state, "vehicle_arrived", `${vehicle.id}（${vehicle.name}）到达入口`);
+  state.nextAutoArrivalSec = state.timeSec + sampleNextAutoArrivalInterval(state, config);
 }
 
-function releaseVehicle(state: SimulationState, connector: Connector, vehicle: Vehicle, config: SimulationRuntimeConfig) {
+function releaseVehicle(state: SimulationState, connector: Connector, vehicle: Vehicle, config: SimulationRuntimeConfig, recordEvents = true) {
   connector.currentVehicleId = undefined;
   connector.sessionId = undefined;
   connector.actualPowerKw = 0;
@@ -429,46 +447,46 @@ function releaseVehicle(state: SimulationState, connector: Connector, vehicle: V
   vehicle.assignedConnectorRole = undefined;
   vehicle.assignedPileId = undefined;
   vehicle.phaseRemainingSec = 3;
-  transition(vehicle, "departing", state.timeSec, "完成结算，驶离站点");
+  transition(vehicle, "departing", state.timeSec, "完成结算，驶离站点", recordEvents);
 }
 
-function progressPhases(state: SimulationState, config: SimulationRuntimeConfig) {
+function progressPhases(state: SimulationState, config: SimulationRuntimeConfig, recordEvents = true) {
   for (const target of state.piles.flatMap((pile) => pile.connectors)) {
     target.turnoverRemainingSec = Math.max(0, target.turnoverRemainingSec - 1);
   }
   for (const vehicle of state.vehicles) {
     if (vehicle.status === "scheduled" && vehicle.arrivalTimeSec <= state.timeSec) {
       vehicle.queuedAtSec = state.timeSec;
-      transition(vehicle, "queued", state.timeSec, "到达并加入全局等待队列");
+      transition(vehicle, "queued", state.timeSec, "到达并加入全局等待队列", recordEvents);
       state.queue.push(vehicle.id);
       state.totalArrivals += 1;
-      addEvent(state, "vehicle_queued", `${vehicle.id} 进入等待队列`);
+      if (recordEvents) addEvent(state, "vehicle_queued", `${vehicle.id} 进入等待队列`);
     } else if (["moving_to_bay", "connecting", "disconnecting", "departing"].includes(vehicle.status)) {
       vehicle.phaseRemainingSec -= 1;
       if (vehicle.phaseRemainingSec > 0) continue;
       if (vehicle.status === "moving_to_bay") {
         vehicle.phaseRemainingSec = config.handshakeSec;
-        transition(vehicle, "connecting", state.timeSec, "插枪并进行通信握手");
+        transition(vehicle, "connecting", state.timeSec, "插枪并进行通信握手", recordEvents);
       } else if (vehicle.status === "connecting") {
         vehicle.chargingStartedAtSec ??= state.timeSec;
-        transition(vehicle, "charging", state.timeSec, "握手完成，开始充电");
-        addEvent(state, "charging_started", `${vehicle.id} 开始充电`, "success");
+        transition(vehicle, "charging", state.timeSec, "握手完成，开始充电", recordEvents);
+        if (recordEvents) addEvent(state, "charging_started", `${vehicle.id} 开始充电`, "success");
       } else if (vehicle.status === "disconnecting") {
         const target = state.piles.flatMap((pile) => pile.connectors).find((item) => item.currentVehicleId === vehicle.id);
-        if (target) releaseVehicle(state, target, vehicle, config);
+        if (target) releaseVehicle(state, target, vehicle, config, recordEvents);
       } else if (vehicle.status === "departing") {
         vehicle.departedAtSec = state.timeSec;
-        transition(vehicle, "departed", state.timeSec, "已离场");
-        addEvent(state, "vehicle_departed", `${vehicle.id} 已离场`, "success");
+        transition(vehicle, "departed", state.timeSec, "已离场", recordEvents);
+        if (recordEvents) addEvent(state, "vehicle_departed", `${vehicle.id} 已离场`, "success");
       }
     }
   }
   for (const id of [...state.queue]) {
     const vehicle = state.vehicles.find((item) => item.id === id);
     if (vehicle?.queuedAtSec !== undefined && vehicle.chargingStartedAtSec === undefined && config.maxAcceptableWaitSec !== null && state.timeSec - vehicle.queuedAtSec > config.maxAcceptableWaitSec) {
-      transition(vehicle, "abandoned", state.timeSec, "超过最大可接受等待时间，弃队");
+      transition(vehicle, "abandoned", state.timeSec, "超过最大可接受等待时间，弃队", recordEvents);
       state.queue = state.queue.filter((item) => item !== id);
-      addEvent(state, "vehicle_abandoned", `${vehicle.id} 等待超时后弃队`, "warning");
+      if (recordEvents) addEvent(state, "vehicle_abandoned", `${vehicle.id} 等待超时后弃队`, "warning");
     }
   }
 }
@@ -532,7 +550,7 @@ function urgency(vehicle: Vehicle | undefined, request: number) {
   return 1 + (100 - vehicle.currentSocPercent) / 100 + Math.min(1, Math.max(0, wait) / 600);
 }
 
-function allocateCharging(state: SimulationState, config: SimulationRuntimeConfig) {
+function allocateCharging(state: SimulationState, config: SimulationRuntimeConfig, recordEvents = true) {
   const gridLimit = getEffectiveGridLimit(state, config);
   const stationAvailable = Math.max(0, Math.min(config.stationBusMaxPowerKw, gridLimit - config.baseLoadKw + storageAvailableDischarge(state)));
   const bids = state.piles.map(pile => {
@@ -583,13 +601,13 @@ function allocateCharging(state: SimulationState, config: SimulationRuntimeConfi
     if (allocated.limited && requestedA + requestedB > pile.aggregateMaxPowerKw) {
       pile.aggregateLimitedSec += 1;
       pile.curtailedEnergyKWh += Math.max(0, requestedA + requestedB - total) / 3600;
-      if (state.timeSec % 30 === 0) addEvent(state, "pile_aggregate_power_limited", `${pile.name} 请求 ${Math.round(requestedA + requestedB)}kW，受 ${pile.aggregateMaxPowerKw}kW 整桩上限约束`, "warning");
+      if (recordEvents && state.timeSec % 30 === 0) addEvent(state, "pile_aggregate_power_limited", `${pile.name} 请求 ${Math.round(requestedA + requestedB)}kW，受 ${pile.aggregateMaxPowerKw}kW 整桩上限约束`, "warning");
     }
     state.chargingPowerKw += total;
   }
 }
 
-function updateEnergy(state: SimulationState, config: SimulationRuntimeConfig) {
+function updateEnergy(state: SimulationState, config: SimulationRuntimeConfig, recordEvents = true) {
   for (const target of state.piles.flatMap((pile) => pile.connectors)) {
     if (target.currentVehicleId) target.busySec += 1;
     const vehicle = state.vehicles.find((item) => item.id === target.currentVehicleId && item.status === "charging");
@@ -603,8 +621,8 @@ function updateEnergy(state: SimulationState, config: SimulationRuntimeConfig) {
       vehicle.actualPowerKw = 0;
       vehicle.completedAtSec = state.timeSec;
       vehicle.phaseRemainingSec = config.disconnectSec;
-      transition(vehicle, "disconnecting", state.timeSec, "达到目标 SOC，拔枪结算");
-      addEvent(state, "charging_completed", `${vehicle.id} 达到 ${vehicle.targetSocPercent}% 目标 SOC`, "success");
+      transition(vehicle, "disconnecting", state.timeSec, "达到目标 SOC，拔枪结算", recordEvents);
+      if (recordEvents) addEvent(state, "charging_completed", `${vehicle.id} 达到 ${vehicle.targetSocPercent}% 目标 SOC`, "success");
     }
   }
   const load = state.chargingPowerKw + config.baseLoadKw;
@@ -665,12 +683,12 @@ function updateGridEnergyStatistics(state: SimulationState, config: SimulationRu
   state.cumulativeBaselineNoStorageCostYuan = (state.cumulativeBaselineNoStorageCostYuan ?? 0) + Math.max(0, load) / 3600 * priceYuanPerKWh;
 }
 
-function updateIncompatibleIdle(state: SimulationState) {
+function updateIncompatibleIdle(state: SimulationState, recordEvents = true) {
   const standardWaiting = state.queue.some((id) => state.vehicles.find((vehicle) => vehicle.id === id)?.chargingClass === "standard_dc");
   for (const target of state.piles.flatMap((pile) => pile.connectors)) {
     if (target.enabled && target.role === "flash_dedicated" && !target.currentVehicleId && standardWaiting) {
       target.incompatibleIdleSec += 1;
-      if (state.timeSec % 45 === 0) addEvent(state, "dedicated_connector_idle_no_eligible_vehicle", `${target.displayName} 空闲，但队列中的普通车辆不兼容`, "warning");
+      if (recordEvents && state.timeSec % 45 === 0) addEvent(state, "dedicated_connector_idle_no_eligible_vehicle", `${target.displayName} 空闲，但队列中的普通车辆不兼容`, "warning");
     }
   }
 }
@@ -727,21 +745,43 @@ export function assertSimulationInvariants(state: SimulationState, config: Simul
   if (errors.length) throw new Error(errors.join("；"));
 }
 
-function stepOneInPlace(state: SimulationState, config: SimulationRuntimeConfig): SimulationState {
+interface StepExecutionOptions {
+  recordEvents: boolean;
+  recordHistory: boolean;
+  checkInvariants: boolean;
+}
+
+const DEFAULT_STEP_OPTIONS: StepExecutionOptions = {
+  recordEvents: true,
+  recordHistory: true,
+  checkInvariants: true,
+};
+
+const REPLAY_STEP_OPTIONS: StepExecutionOptions = {
+  recordEvents: false,
+  recordHistory: false,
+  checkInvariants: false,
+};
+
+function stepOneInPlace(state: SimulationState, config: SimulationRuntimeConfig, options: StepExecutionOptions = DEFAULT_STEP_OPTIONS): SimulationState {
   state.timeSec += 1;
-  progressPhases(state, config);
-  if (config.autoArrivalEnabled && state.timeSec >= state.nextAutoArrivalSec && state.vehicles.length < MAX_AUTO_VEHICLES) addAutomaticVehicle(state, config);
-  dispatchVehiclesInPlace(state, config);
-  allocateCharging(state, config);
-  updateEnergy(state, config);
+  progressPhases(state, config, options.recordEvents);
+  if (config.autoArrivalEnabled && state.timeSec >= state.nextAutoArrivalSec && state.vehicles.length < MAX_AUTO_VEHICLES) {
+    addAutomaticVehicle(state, config, options.recordEvents);
+  }
+  dispatchVehiclesInPlace(state, config, options.recordEvents);
+  allocateCharging(state, config, options.recordEvents);
+  updateEnergy(state, config, options.recordEvents);
   updateGridEnergyStatistics(state, config);
-  updateIncompatibleIdle(state);
-  sampleHistory(state, config);
-  try {
-    assertSimulationInvariants(state, config);
-    state.invariantErrors = [];
-  } catch (error) {
-    state.invariantErrors = [error instanceof Error ? error.message : "未知不变量错误"];
+  updateIncompatibleIdle(state, options.recordEvents);
+  if (options.recordHistory) sampleHistory(state, config);
+  if (options.checkInvariants) {
+    try {
+      assertSimulationInvariants(state, config);
+      state.invariantErrors = [];
+    } catch (error) {
+      state.invariantErrors = [error instanceof Error ? error.message : "未知不变量错误"];
+    }
   }
   return state;
 }
@@ -749,7 +789,15 @@ function stepOneInPlace(state: SimulationState, config: SimulationRuntimeConfig)
 export function stepSimulationInPlace(state: SimulationState, config: SimulationRuntimeConfig, deltaTimeSec = 1): SimulationState {
   const steps = Math.max(1, Math.floor(deltaTimeSec));
   for (let second = 0; second < steps; second += 1) {
-    stepOneInPlace(state, config);
+    stepOneInPlace(state, config, DEFAULT_STEP_OPTIONS);
+  }
+  return state;
+}
+
+export function stepSimulationReplayInPlace(state: SimulationState, config: SimulationRuntimeConfig, deltaTimeSec = 1): SimulationState {
+  const steps = Math.max(1, Math.floor(deltaTimeSec));
+  for (let second = 0; second < steps; second += 1) {
+    stepOneInPlace(state, config, REPLAY_STEP_OPTIONS);
   }
   return state;
 }
@@ -821,7 +869,7 @@ function estimatedCandidate(candidates: Vehicle[], target: Connector, config: Si
   return candidates[0];
 }
 
-export function estimateVehicleWaitTime(vehicleId: string, state: SimulationState, config: SimulationRuntimeConfig = baseConfig): WaitEstimate {
+export function estimateVehicleWaitTimeStandard(vehicleId: string, state: SimulationState, config: SimulationRuntimeConfig = baseConfig): WaitEstimate {
   const vehicle = state.vehicles.find((item) => item.id === vehicleId);
   if (!vehicle) return { expectedWaitSec: 0, confidence: "low", explanation: ["车辆不存在"] };
   if (vehicle.status !== "queued") {
@@ -896,6 +944,13 @@ export function estimateVehicleWaitTime(vehicleId: string, state: SimulationStat
     confidence: "low",
     explanation: ["当前队列与枪口兼容条件下暂时无法确定服务时点。"],
   };
+}
+
+export function estimateVehicleWaitTime(vehicleId: string, state: SimulationState, config: SimulationRuntimeConfig = baseConfig): WaitEstimate {
+  if (config.predictionMode === "high_precision" && !isInsideForecastReplay()) {
+    return estimateVehicleWaitTimeHighPrecision(vehicleId, state, config);
+  }
+  return estimateVehicleWaitTimeStandard(vehicleId, state, config);
 }
 
 export function getConfigForScenario(name: string, partial: Partial<SimulationConfig>): SimulationConfig {

@@ -49,6 +49,8 @@ export const baseConfig: SimulationConfig = {
   disconnectSec: 5,
   turnoverSec: 60,
   historySampleSec: 5,
+  predictionMode: "standard",
+  predictionSampleCount: 24,
 };
 
 export const scenarioPresets: Record<string, Partial<SimulationConfig>> = {
