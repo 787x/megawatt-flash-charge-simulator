@@ -434,7 +434,7 @@ function progressPhases(state: SimulationState, config: SimulationRuntimeConfig)
         vehicle.phaseRemainingSec = config.handshakeSec;
         transition(vehicle, "connecting", state.timeSec, "插枪并进行通信握手");
       } else if (vehicle.status === "connecting") {
-        vehicle.chargingStartedAtSec = state.timeSec;
+        vehicle.chargingStartedAtSec ??= state.timeSec;
         transition(vehicle, "charging", state.timeSec, "握手完成，开始充电");
         addEvent(state, "charging_started", `${vehicle.id} 开始充电`, "success");
       } else if (vehicle.status === "disconnecting") {
@@ -449,7 +449,7 @@ function progressPhases(state: SimulationState, config: SimulationRuntimeConfig)
   }
   for (const id of [...state.queue]) {
     const vehicle = state.vehicles.find((item) => item.id === id);
-    if (vehicle?.queuedAtSec !== undefined && config.maxAcceptableWaitSec !== null && state.timeSec - vehicle.queuedAtSec > config.maxAcceptableWaitSec) {
+    if (vehicle?.queuedAtSec !== undefined && vehicle.chargingStartedAtSec === undefined && config.maxAcceptableWaitSec !== null && state.timeSec - vehicle.queuedAtSec > config.maxAcceptableWaitSec) {
       transition(vehicle, "abandoned", state.timeSec, "超过最大可接受等待时间，弃队");
       state.queue = state.queue.filter((item) => item !== id);
       addEvent(state, "vehicle_abandoned", `${vehicle.id} 等待超时后弃队`, "warning");

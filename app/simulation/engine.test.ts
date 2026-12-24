@@ -1068,4 +1068,46 @@ describe("单枪手动故障注入与恢复", () => {
     assert.equal(state.chargingPowerKw, 0);
     assert.equal(state.invariantErrors.length, 0);
   });
+
+  it("充电中车辆因故障回队时不因总在站时长超过 maxAcceptableWaitSec 而误弃队，且二次充电不污染首次等待时间", () => {
+    const config = { ...baseConfig, autoArrivalEnabled: false, movementSec: 1, handshakeSec: 1, maxAcceptableWaitSec: 10 };
+    let state = createEmptyState(config);
+    // 先占满 A 枪（普通车）和 B 枪（闪充车）
+    state = addManualVehicle(state, config, {
+      vehicleModelId: DEFAULT_STANDARD_MODEL_ID,
+      capacity: 76,
+      maxPower: 520,
+      initialSoc: 20,
+      targetSoc: 90,
+    });
+    state = addManualVehicle(state, config, {
+      vehicleModelId: DEFAULT_FLASH_MODEL_ID,
+      capacity: 112,
+      maxPower: 1500,
+      initialSoc: 15,
+      targetSoc: 95,
+    });
+    // 推进 15 秒，此时已超过 maxAcceptableWaitSec (10s)
+    state = stepSimulation(state, config, 15);
+    const flashBefore = state.vehicles.find((v) => v.chargingClass === "flash_capable")!;
+    assert.equal(flashBefore.status, "charging");
+    const firstChargingStartedAt = flashBefore.chargingStartedAtSec;
+    assert.ok(firstChargingStartedAt !== undefined);
+
+    // 注入 B 枪故障，A 枪正忙，闪充车留在队列中
+    state = setConnectorEnabled(state, "P1-B", false, config);
+    state = stepSimulation(state, config, 5);
+    assertSimulationInvariants(state, config);
+    const flashWhileRequeued = state.vehicles.find((v) => v.id === flashBefore.id)!;
+    assert.equal(flashWhileRequeued.status, "queued");
+    assert.ok(state.queue.includes(flashBefore.id));
+
+    // 恢复 B 枪并继续充电，chargingStartedAtSec 保持首次值不被覆写
+    state = setConnectorEnabled(state, "P1-B", true, config);
+    state = stepSimulation(state, config, 5);
+    assertSimulationInvariants(state, config);
+    const flashResumed = state.vehicles.find((v) => v.id === flashBefore.id)!;
+    assert.equal(flashResumed.status, "charging");
+    assert.equal(flashResumed.chargingStartedAtSec, firstChargingStartedAt);
+  });
 });
