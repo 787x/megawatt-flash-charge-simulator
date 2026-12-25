@@ -29,6 +29,14 @@ jobs:
       - run: npm ci
       - run: npm run build:static
       - run: npm run test:static
+      - name: Save verified site for PR preview
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-site
+          path: dist-static/
+          if-no-files-found: error
+          retention-days: 1
       - name: Publish to Firebase Hosting
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: FirebaseExtended/action-hosting-deploy@29553fc0f0df023a63adbadd02d89f8e4011932a # v0
@@ -36,3 +44,32 @@ jobs:
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FLASH_CHARGE_SIMULATOR }}
           projectId: flash-charge-simulator
           channelId: live
+
+  preview:
+    needs: hosting
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    concurrency:
+      group: firebase-preview-${{ github.event.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-site
+          path: dist-static
+      - name: Publish preview and comment on PR
+        uses: FirebaseExtended/action-hosting-deploy@29553fc0f0df023a63adbadd02d89f8e4011932a # v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FLASH_CHARGE_SIMULATOR }}
+          projectId: flash-charge-simulator
+          channelId: pr-${{ github.event.number }}
+          expires: 7d
