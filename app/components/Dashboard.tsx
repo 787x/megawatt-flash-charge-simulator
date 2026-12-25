@@ -1350,7 +1350,7 @@ export function Dashboard() {
           </div>
         </div>
         <div className="help-modal-footer">
-          <div className="help-copyright"><p>Copyright (C) 2026 Wang Shengyu</p><p>Licensed under the GNU General Public License v3.0 only.</p><p>Source code: <a href="https://github.com/787x/megawatt-flash-charge-simulator" target="_blank" rel="noopener noreferrer">https://github.com/787x/megawatt-flash-charge-simulator</a></p></div>
+          <div className="help-copyright"><p>Copyright (C) 2026 Wang Shengyu</p><p>Licensed under the GNU Affero General Public License v3.0.</p><p>Source code: <a href="https://github.com/787x/megawatt-flash-charge-simulator" target="_blank" rel="noopener noreferrer">https://github.com/787x/megawatt-flash-charge-simulator</a></p></div>
           <div className="help-footer">
             <label className="help-dismiss-check"><input type="checkbox" checked={helpDismissed} onChange={(event) => persistHelpDismissed(event.target.checked)} /><span>启动时不再显示此说明</span></label>
             <button className="primary-action" onClick={() => setShowHelp(false)}>关闭</button>
