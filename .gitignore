@@ -55,3 +55,7 @@ debug.log
 
 # 忽略所有日志文件
 *.log
+
+# Firebase CLI cache and local credentials
+/.firebase/
+flash-charge-simulator-*.json
